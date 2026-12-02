@@ -327,6 +327,7 @@ pub fn stats(shared: &Shared) -> Value {
         "send_latency_ms": ms(&c.send_lat),
         "monitor_latency_ms": ms(&c.mon_lat),
         "send_denoise_ms": ms(&c.send_dn),
+        "send_depop_ms": ms(&c.send_depop),
         "send_limiter_ms": ms(&c.send_lim),
         "monitor_denoise_ms": ms(&c.mon_dn),
         "monitor_limiter_ms": ms(&c.mon_lim),

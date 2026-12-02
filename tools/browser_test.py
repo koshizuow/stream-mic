@@ -22,7 +22,8 @@ from smt_common import MIC_HZ, PC_HZ, W, Engine, Player, api, check, make_sink, 
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-smt_common.init(sys.argv[1], port=8796)
+# a port nothing else listens on (a fixed one met another service on the build machine)
+smt_common.init(sys.argv[1], port=smt_common.free_port())
 BROWSERS = sys.argv[2:] or ["chromium", "firefox"]
 URL = f"http://127.0.0.1:{smt_common.PORT}/"
 

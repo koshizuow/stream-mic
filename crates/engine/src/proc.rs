@@ -336,8 +336,9 @@ impl Rt {
         let c = &self.shared.count;
         c.send_lat.store(self.chain.send_latency() as u64, Ordering::Relaxed);
         c.mon_lat.store(self.chain.monitor_latency() as u64, Ordering::Relaxed);
-        let ((sd, sl), (md, ml)) = (self.chain.send_parts(), self.chain.monitor_parts());
+        let ((sd, sp, sl), (md, ml)) = (self.chain.send_parts(), self.chain.monitor_parts());
         c.send_dn.store(sd as u64, Ordering::Relaxed);
+        c.send_depop.store(sp as u64, Ordering::Relaxed);
         c.send_lim.store(sl as u64, Ordering::Relaxed);
         c.mon_dn.store(md as u64, Ordering::Relaxed);
         c.mon_lim.store(ml as u64, Ordering::Relaxed);

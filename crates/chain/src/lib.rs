@@ -270,11 +270,9 @@ impl Chain {
         d + self.monitor.latency(&m)
     }
 
-    /// Where the send path's delay comes from, samples: (denoise and the de-plosive, the limiter's look-ahead)
-    pub fn send_parts(&self) -> (usize, usize) {
-        let all = self.send_latency();
-        let lim = self.send.latency(&self.p.on);
-        (all - lim, lim)
+    /// Where the send path's delay comes from, samples: (denoise, the de-plosive's split, the limiter's look-ahead)
+    pub fn send_parts(&self) -> (usize, usize, usize) {
+        (self.denoise_latency(), self.depop_latency(), self.send.latency(&self.p.on))
     }
 
     /// Where the monitor's delay comes from, samples: (denoise, the limiter's look-ahead)

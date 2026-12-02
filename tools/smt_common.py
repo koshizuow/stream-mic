@@ -201,6 +201,14 @@ def test(fn):
 
 
 
+def free_port() -> int:
+    """a TCP port free on 127.0.0.1 now"""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def init(binary, port=8795):
     global BIN, PORT
     BIN, PORT = binary, port
