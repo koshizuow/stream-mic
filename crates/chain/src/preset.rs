@@ -196,6 +196,12 @@ pub struct CompP {
     /// the two-knob mode: turning Amount (or Compress/Limit) moves Makeup by the change in reduction at the voice's
     /// level, so the loudness stays; off, it is as the original: the level drops and Makeup brings it back
     pub auto_makeup: bool,
+    /// the FET style's: the reduction levels off at this many dB, 0 = no limit
+    pub cap: f64,
+    /// the FET style's program-dependent release: the slow part's release, ms; 0 = off
+    pub prog_rel: f64,
+    /// the FET style's colour: THD at 10 dB of reduction at 4:1, %; 0 = clean
+    pub color: f64,
 }
 
 /// where the measured curves sit when Threshold is at the default -24: the model's own levels
@@ -249,7 +255,7 @@ impl CompP {
 
 impl Default for CompP {
     fn default() -> Self {
-        CompP { style: String::new(), thr: -24.0, ratio: 3.0, knee: 6.0, att: 10.0, rel: 120.0, makeup: 6.0, rel2: 0.0, slow: 0.0, memory: 0.0, auto_att: false, two_knob: false, amount: 50.0, limit: false, auto_makeup: false }
+        CompP { style: String::new(), thr: -24.0, ratio: 3.0, knee: 6.0, att: 10.0, rel: 120.0, makeup: 6.0, rel2: 0.0, slow: 0.0, memory: 0.0, auto_att: false, two_knob: false, amount: 50.0, limit: false, auto_makeup: false, cap: 0.0, prog_rel: 0.0, color: 0.0 }
     }
 }
 
@@ -266,6 +272,9 @@ pub struct CompStyle {
     pub slow: f64,
     pub memory: f64,
     pub auto_att: bool,
+    pub cap: f64,
+    pub prog_rel: f64,
+    pub color: f64,
 }
 
 /// "clean": the talk presets' own; "opto": an optical leveller's, from an LA-2A model trained on SignalTrain's
@@ -273,9 +282,14 @@ pub struct CompStyle {
 /// a wide knee at its stronger settings; half way in 30 ms at 5 dB, 12 at 12 dB, 5 at 20 dB (an 80 ms attack halving
 /// every 5 dB); a release of 65 % in about 40 ms and 35 % in about 0.7 s, the slow part about 1.5 times as slow
 /// after a long hold.
-pub const COMP_STYLES: [CompStyle; 2] = [
-    CompStyle { name: "clean", ratio: 3.0, knee: 6.0, att: 10.0, rel: 120.0, rel2: 0.0, slow: 0.0, memory: 0.0, auto_att: false },
-    CompStyle { name: "opto", ratio: 3.0, knee: 12.0, att: 80.0, rel: 40.0, rel2: 700.0, slow: 35.0, memory: 50.0, auto_att: true },
+/// "fet": an 1176-like peak compressor, the music repo's fx.FET (2026-11-30, from Moore 2017's measurements on 1176
+/// units and the 1176LN manual): ratio 4, a hard-ish knee, attack 0.25 ms, release 100 ms and up to 400 ms after a
+/// sustained stretch, the reduction levelling off at 18 dB, 0.3 % THD at 10 dB of reduction (second and third
+/// harmonic, equal). For singing: it catches what jumps out without the optical style's slow attack.
+pub const COMP_STYLES: [CompStyle; 3] = [
+    CompStyle { name: "clean", ratio: 3.0, knee: 6.0, att: 10.0, rel: 120.0, rel2: 0.0, slow: 0.0, memory: 0.0, auto_att: false, cap: 0.0, prog_rel: 0.0, color: 0.0 },
+    CompStyle { name: "opto", ratio: 3.0, knee: 12.0, att: 80.0, rel: 40.0, rel2: 700.0, slow: 35.0, memory: 50.0, auto_att: true, cap: 0.0, prog_rel: 0.0, color: 0.0 },
+    CompStyle { name: "fet", ratio: 4.0, knee: 3.0, att: 0.25, rel: 100.0, rel2: 0.0, slow: 0.0, memory: 0.0, auto_att: false, cap: 18.0, prog_rel: 400.0, color: 0.3 },
 ];
 
 pub fn comp_style(name: &str) -> Option<CompStyle> {
@@ -564,6 +578,8 @@ impl Preset {
             c.style = name.to_string();
             c.two_knob = true;
             c.two_knob_times();
+            // the measured optical model: none of the FET style's additions
+            (c.cap, c.prog_rel, c.color) = (0.0, 0.0, 0.0);
             return true;
         }
         let Some(st) = comp_style(name) else { return false };
@@ -571,6 +587,7 @@ impl Preset {
         c.style = st.name.to_string();
         c.two_knob = false;
         (c.ratio, c.knee, c.att, c.rel, c.rel2, c.slow, c.memory, c.auto_att) = (st.ratio, st.knee, st.att, st.rel, st.rel2, st.slow, st.memory, st.auto_att);
+        (c.cap, c.prog_rel, c.color) = (st.cap, st.prog_rel, st.color);
         true
     }
 
@@ -641,6 +658,9 @@ impl Preset {
             memory: c.memory / 100.0,
             att_auto: c.auto_att,
             curve: if c.two_knob { Some(c.two_knob_curve()) } else { None },
+            cap_db: c.cap,
+            prog_rel_ms: c.prog_rel,
+            thd10: c.color / 100.0,
             ..CompParams::default()
         }
     }
@@ -692,6 +712,17 @@ mod tests {
         assert_eq!((p.comp.ratio, p.comp.knee, p.comp.att, p.comp.rel, p.comp.rel2, p.comp.auto_att, p.comp.two_knob), (3.0, 6.0, 10.0, 120.0, 0.0, false, false));
         assert!(!p.set_comp_style("nope"));
         assert!(Preset::parse(&p.to_toml()).unwrap() == p);
+        // the FET style's additions reach the compressor, survive a save, and go with a change of style
+        assert!(p.set_comp_style("fet"));
+        let c = p.comp_params();
+        assert_eq!((c.ratio, c.att_ms, c.cap_db, c.prog_rel_ms, c.thd10, c.thr_db, c.makeup_db), (4.0, 0.25, 18.0, 400.0, 0.003, thr, mk));
+        assert!(Preset::parse(&p.to_toml()).unwrap() == p);
+        for other in ["clean", "opto", "two-knob"] {
+            let mut q = p.clone();
+            assert!(q.set_comp_style(other));
+            let c = q.comp_params();
+            assert_eq!((c.cap_db, c.prog_rel_ms, c.thd10), (0.0, 0.0, 0.0), "{other}");
+        }
     }
 
     #[test]
