@@ -29,7 +29,7 @@ const I18N = {
     voice: '人聲 LUFS', m_pc_long: '電腦聲音 LUFS', chain: '處理鏈',
     chain_note_a: '點一段看細節，亮燈是開著；橘色條是它現在壓了多少（GR）',
     chain_note_b: '處理順序由左到右。點一段在下方看細節；亮燈是開著，橘色條是它現在壓了多少（GR）。',
-    in_phones: '耳機也要', on: '開', eq_note: '拖曳圓點：High Cut 左右移動頻率，Mid、Presence 可以左右移動也可以上下（滑鼠停在點上轉滾輪調 Q），Low、Air 上下調整增減。High Cut 拉到最右邊是關。Low Cut 是處理鏈上前一段，不在這張圖裡',
+    in_phones: '耳機也要', on: '開', depop_note: '噴麥（ㄅ、ㄆ吹進麥克風）的那一下，把 300 Hz 以下壓掉。只用在送出，耳機聽不到這一級（它多 5 ms 延遲）；有開降噪時效果最好。', eq_note: '拖曳圓點：High Cut 左右移動頻率，Mid、Presence 可以左右移動也可以上下（滑鼠停在點上轉滾輪調 Q），Low、Air 上下調整增減。High Cut 拉到最右邊是關。Low Cut 是處理鏈上前一段，不在這張圖裡',
     verb_note: '八種人聲用的風格，各自有不同的長度、音色、初期反射和預延遲；空間感旋鈕只調量。改了下面的數值就是自訂。', custom: '自訂',
     verb_note_pub: '照這一家公開的預設數值換算成這裡的參數；reverb 的算法不同，聽起來接近但不會一樣。空間感旋鈕只調量，改了下面的數值就是自訂。',
     fam_ours: '標準', fam_y: 'Y 家', fam_d: 'D 家', fam_f: 'F 家',
@@ -94,7 +94,7 @@ const I18N = {
     voice: 'Voice LUFS', m_pc_long: 'Computer LUFS', chain: 'Chain',
     chain_note_a: 'Click a stage for its details. Lit: on; the amber bar: its gain reduction now',
     chain_note_b: 'Processed left to right. Click a stage for its details below. Lit: on; the amber bar: its gain reduction now.',
-    in_phones: 'In headphones', on: 'On', eq_note: 'Drag a point: High Cut left and right for its frequency, Mid and Presence both ways (the wheel over the point sets its Q), Low and Air up and down. High Cut all the way right is off. The Low Cut is the stage before, not in this curve',
+    in_phones: 'In headphones', on: 'On', depop_note: 'Pops (a p or b blowing into the mic): everything under 300 Hz turned down for the moment of each. In what goes out only, not in the headphones (it adds 5 ms); works best with denoise on.', eq_note: 'Drag a point: High Cut left and right for its frequency, Mid and Presence both ways (the wheel over the point sets its Q), Low and Air up and down. High Cut all the way right is off. The Low Cut is the stage before, not in this curve',
     verb_note: 'Eight styles for a voice, each its own length, tone, early reflections and pre-delay; the Space knob sets only how much. Changing a value below makes it custom.', custom: 'Custom',
     verb_note_pub: 'This maker’s published preset values, turned into the settings here; the reverb itself is a different one, so it sounds close, not the same. The Space knob sets only how much; changing a value below makes it custom.',
     fam_ours: 'Standard', fam_y: 'Y', fam_d: 'D', fam_f: 'F',
@@ -299,6 +299,7 @@ const KNOBS = [
 // each stage and its parameters, the engine's names and ranges (crates/chain/src/preset.rs)
 const STAGES = [
   { id: 'denoise', name: 'Denoise', params: [['limit', 'Reduction', 0, 40, 1, 'dB']] },
+  { id: 'depop', name: 'De-plosive', params: [['cut', 'Range', 10, 40, 1, 'dB']] },
   { id: 'lowcut', name: 'Low Cut', params: [['freq', 'Frequency', 40, 400, 5, 'Hz']] },
   { id: 'eq', name: 'EQ', params: [['low', 'Low (200 Hz)', -6, 6, 0.5, 'dB'], ['mid', 'Mid', -6, 6, 0.5, 'dB'], ['mid_f', 'Mid frequency', 200, 1000, 10, 'Hz'], ['mid_q', 'Mid Q', 0.5, 4, 0.05, ''], ['pres', 'Presence', -6, 6, 0.5, 'dB'], ['pres_f', 'Presence frequency', 2000, 6000, 50, 'Hz'], ['pres_q', 'Presence Q', 0.5, 4, 0.05, ''], ['air', 'Air (10 kHz)', -6, 6, 0.5, 'dB'], ['hc', 'High Cut', 2000, 20000, 100, 'Hz']] },
   { id: 'deess', name: 'De-esser', params: [['thr', 'Threshold', -10, 20, 0.5, 'dB'], ['freq', 'Frequency', 4000, 10000, 100, 'Hz'], ['max', 'Range', 3, 12, 1, 'dB']] },
@@ -310,7 +311,8 @@ const STAGES = [
 const fmtP = (v, step) => (step < 1 ? (+v).toFixed(step < 0.1 ? 2 : 1) : String(Math.round(v)));
 // a detail slider's value as shown: the high cut at its top is off
 const pText = (sid, id, v, q) => ((id === 'hc' && (+v >= 20000 || +v === 0)) || (sid === 'verb' && id === 'lowcut' && +v === 0) || (sid === 'comp' && id === 'rel2' && +v === 0) ? t('w_off') : fmtP(v, q[4]) + (q[5] ? ' ' + q[5] : ''));
-const stageLatency = (id) => (id === 'denoise' ? ST.denoise_ms || 20 : id === 'lim' ? ST.send_limiter_ms || 2.1 : 0);
+// the de-plosive's split: 5 ms (crates/dsp/src/depop.rs, a 10 ms linear-phase low pass)
+const stageLatency = (id) => (id === 'denoise' ? ST.denoise_ms || 20 : id === 'lim' ? ST.send_limiter_ms || 2.1 : id === 'depop' ? 5 : 0);
 const msText = (ms) => (ms ? (Math.round(ms * 10) / 10).toFixed(ms % 1 ? 1 : 0) : '0') + ' ms';
 function setKnob(id, v) {
   P().knobs[id] = v;
@@ -853,9 +855,10 @@ function buildDetail() {
   const s = STAGES.find((x) => x.id === picked);
   d.hidden = false;
   d.innerHTML = '<div class="dh"><b>' + s.name + '</b><span class="note num" style="margin:0" data-lat></span><span class="spacer"></span>' +
-    '<label>' + t('in_phones') + '<button class="sw" data-mon role="switch"></button></label>' +
+    (s.id === 'depop' ? '' : '<label>' + t('in_phones') + '<button class="sw" data-mon role="switch"></button></label>') +
     '<label>' + t('on') + '<button class="sw" data-on role="switch"></button></label></div>' +
     (LAYOUT === 'b' && (s.id === 'exp' || s.id === 'comp') ? '<p class="note" style="margin-top:0">' + t('drag_too').replace(/^；|^; /, '') + '</p>' : '') +
+    (s.id === 'depop' ? '<p class="note" style="margin-top:0">' + t('depop_note') + '</p>' : '') +
     (s.id === 'eq' ? '<div class="seg" id="efams" style="margin-bottom:6px">' + EQ_FAMILIES.map(([f]) => '<button data-f="' + f + '">' + t('fam_' + f) + '</button>').join('') + '</div>' +
       '<div class="seg" id="estyles" style="grid-auto-flow:row;grid-template-columns:repeat(4,1fr)"></div><p class="note"><span id="ecustom"></span><span id="enote"></span></p>' +
       '<canvas id="eqc"></canvas><p class="note">' + t('eq_note') + '</p>' : '') +
@@ -869,7 +872,8 @@ function buildDetail() {
       '<div class="seg" id="vstyles" style="grid-auto-flow:row;grid-template-columns:repeat(4,1fr)"></div><p class="note"><span id="vcustom"></span><span id="vnote"></span></p>' : '') +
     s.params.map(([id, name, lo, hi, st, u, only]) => '<label class="lvl" data-p="' + id + '"' + (only ? ' data-only="' + only + '"' : '') + '><span>' + name + '</span><input type="range" min="' + lo + '" max="' + hi + '" step="' + st + '"><output></output></label>').join('');
   d.querySelector('[data-on]').onclick = () => post({ preset: { on: { [s.id]: !P().on[s.id] } } });
-  d.querySelector('[data-mon]').onclick = () => post({ preset: { monitor: { [s.id]: !P().monitor[s.id] } } });
+  const mon = d.querySelector('[data-mon]');
+  if (mon) mon.onclick = () => post({ preset: { monitor: { [s.id]: !P().monitor[s.id] } } });
   for (const row of d.querySelectorAll('.lvl[data-p]')) {
     const id = row.dataset.p, inp = row.querySelector('input'), q = s.params.find((x) => x[0] === id);
     const send = throttled((v) => post({ preset: { [s.id]: { [id]: v } } }));
@@ -936,7 +940,7 @@ function detailUI() {
   if (!picked) return;
   const d = $('detail'), s = STAGES.find((x) => x.id === picked);
   d.querySelector('[data-on]').setAttribute('aria-checked', !!P().on[s.id]);
-  d.querySelector('[data-mon]').setAttribute('aria-checked', !!P().monitor[s.id]);
+  d.querySelector('[data-mon]')?.setAttribute('aria-checked', !!P().monitor[s.id]);
   d.querySelector('[data-lat]').textContent = msText(stageLatency(s.id));
   for (const row of d.querySelectorAll('.lvl[data-p]')) {
     const id = row.dataset.p, inp = row.querySelector('input'), q = s.params.find((x) => x[0] === id), v = P()[s.id][id];
