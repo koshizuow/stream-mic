@@ -73,6 +73,9 @@ output) and VB-CABLE installed.
 `build/package.sh` makes the download archives: the program, the instructions, `LICENSE`, `NOTICE` and the
 third-party license list (`tools/third_party.py`).
 
+The `ci` workflow (`.github/workflows/ci.yml`) does all of this on every push and pull request: the tests, both apps
+and the archives, kept as the run's artifacts.
+
 The engine alone, without a window (for testing, or a machine without a desktop):
 
     cargo build --release -p stream-mic-engine

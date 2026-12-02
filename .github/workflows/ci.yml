@@ -1,0 +1,63 @@
+# Builds and tests stream-mic the way the packages are made: in Ubuntu 24.04 (build/Containerfile's packages; glibc
+# 2.39), the workspace's tests, the app for Linux, the app for Windows cross-compiled with mingw-w64
+# (x86_64-pc-windows-gnu, as on our build machine), then build/package.sh. On pushes to main, pull requests and by
+# hand; the archives are kept as the run's artifacts only. Nothing is released here.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  RUST: "1.99.1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    timeout-minutes: 90
+    steps:
+      - name: Packages
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+            build-essential pkg-config clang libclang-dev libpipewire-0.3-dev curl ca-certificates git \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
+            gcc-mingw-w64-x86-64 python3 zip
+      - uses: actions/checkout@v7
+      - name: Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST" \
+            --target x86_64-pc-windows-gnu
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            target-u2404
+            target-win
+          key: ci-${{ env.RUST }}-${{ hashFiles('Cargo.lock', 'app/Cargo.lock') }}
+          restore-keys: ci-${{ env.RUST }}-
+      - name: Tests (the workspace, engine included)
+        run: cargo test --release --workspace
+      - name: The app for Linux
+        run: CARGO_TARGET_DIR=target-u2404/app cargo build --release --manifest-path app/Cargo.toml
+      - name: The app for Windows (mingw-w64)
+        run: |
+          CARGO_TARGET_DIR=target-win/app cargo build --release --target x86_64-pc-windows-gnu --manifest-path app/Cargo.toml
+          ls -l target-win/app/x86_64-pc-windows-gnu/release/stream-mic.exe target-win/app/x86_64-pc-windows-gnu/release/WebView2Loader.dll
+      - name: Packages
+        run: sh build/package.sh
+      - name: The Linux program's libraries are all found
+        run: |
+          ldd target-u2404/app/release/stream-mic | tee ldd.txt
+          ! grep -q "not found" ldd.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stream-mic-${{ github.sha }}
+          path: dist/
+          retention-days: 7
