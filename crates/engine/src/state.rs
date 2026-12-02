@@ -193,6 +193,8 @@ pub struct Counters {
     pub mon_lat: AtomicU64,
     /// the same split: denoise and the limiter, each path
     pub send_dn: AtomicU64,
+    /// the de-plosive's split, samples (0 when it is off)
+    pub send_depop: AtomicU64,
     pub send_lim: AtomicU64,
     pub mon_dn: AtomicU64,
     pub mon_lim: AtomicU64,
