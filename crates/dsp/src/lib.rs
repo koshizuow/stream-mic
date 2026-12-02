@@ -3,6 +3,7 @@
 //! (parameter changes ramp per sample, not per block).
 
 pub mod deesser;
+pub mod depop;
 pub mod dynamics;
 pub mod eq;
 pub mod limiter;

@@ -97,7 +97,7 @@ let go to return to the processed one.
 
 The chain shows the order the voice goes through:
 
-    Denoise → EQ → De-esser → Gate → Compressor → Reverb → Limiter
+    Denoise → De-plosive → Low Cut → EQ → De-esser → Gate → Compressor → Reverb → Limiter
 
 - A lit light means the stage is on.
 - The amber bar shows how much the stage is turning the voice down right now (gain reduction).
@@ -105,6 +105,11 @@ The chain shows the order the voice goes through:
   - **On** switches the stage off or back on.
   - **In headphones** decides whether you hear the stage in your headphones. A stage that adds latency, such as
     Denoise, can be kept out of the headphones and applied only to what goes out.
+
+**De-plosive** (off unless you switch it on) catches pops, a p or b blowing into the mic: for the moment of each it
+turns down everything under 300 Hz, and leaves the voice alone in between. It works on what goes out only, never in
+the headphones (it adds 5 ms), and works best with Denoise on, which lets it hear a pop before it arrives. **Range**
+is how far it turns the pop down.
 
 **Low Cut** is a stage of its own before the EQ: it takes out the rumble below about 80 Hz (12 dB per octave). Set
 its frequency in its details. Turning Body towards thinner raises it.

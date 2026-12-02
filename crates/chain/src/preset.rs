@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use stream_mic_denoise::DenoiseParams;
 use stream_mic_dsp::deesser::DeessParams;
+use stream_mic_dsp::depop::DepopParams;
 use stream_mic_dsp::dynamics::{CompParams, ExpParams, GrCurve, GR_POINTS};
 use crate::opto_table as ot;
 use stream_mic_dsp::eq::EqParams;
@@ -38,6 +39,8 @@ impl Default for Knobs {
 #[serde(default)]
 pub struct On {
     pub denoise: bool,
+    /// the de-plosive: the send path only (it adds the 5 ms of its split), never the monitor
+    pub depop: bool,
     pub lowcut: bool,
     pub eq: bool,
     pub deess: bool,
@@ -49,7 +52,7 @@ pub struct On {
 
 impl Default for On {
     fn default() -> Self {
-        On { denoise: false, lowcut: true, eq: true, deess: true, exp: true, comp: true, verb: false, lim: true }
+        On { denoise: false, depop: false, lowcut: true, eq: true, deess: true, exp: true, comp: true, verb: false, lim: true }
     }
 }
 
@@ -57,13 +60,14 @@ impl On {
     /// What the monitor (the headphones) gets by default: every stage that works sample by sample, so no delay. Not
     /// denoise (20 ms and more) and not the limiter's look-ahead (2 ms): a soft clipper guards the ears instead.
     pub fn monitor_default() -> Self {
-        On { denoise: false, lowcut: true, eq: true, deess: true, exp: true, comp: true, verb: true, lim: false }
+        On { denoise: false, depop: false, lowcut: true, eq: true, deess: true, exp: true, comp: true, verb: true, lim: false }
     }
 
     /// on in both
     pub fn and(&self, o: &On) -> On {
         On {
             denoise: self.denoise && o.denoise,
+            depop: self.depop && o.depop,
             lowcut: self.lowcut && o.lowcut,
             eq: self.eq && o.eq,
             deess: self.deess && o.deess,
@@ -133,6 +137,19 @@ pub struct EqP {
 impl Default for EqP {
     fn default() -> Self {
         EqP { style: String::new(), low: 0.0, mid: 0.0, mid_f: 400.0, mid_q: 1.4, pres: 1.5, pres_f: 3000.0, pres_q: 1.0, air: 1.0, hc: 20000.0, low_base: 0.0, pres_base: 1.5 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DepopP {
+    /// how far a pop's lows (under 300 Hz) are turned down, dB
+    pub cut: f64,
+}
+
+impl Default for DepopP {
+    fn default() -> Self {
+        DepopP { cut: 30.0 }
     }
 }
 
@@ -455,6 +472,7 @@ pub struct Preset {
     #[serde(default = "monitor_default")]
     pub monitor: On,
     pub denoise: DenoiseP,
+    pub depop: DepopP,
     pub lowcut: LowCutP,
     pub eq: EqP,
     pub deess: DeessP,
@@ -475,6 +493,7 @@ impl Default for Preset {
             on: On::default(),
             monitor: On::monitor_default(),
             denoise: DenoiseP::default(),
+            depop: DepopP::default(),
             lowcut: LowCutP::default(),
             eq: EqP::default(),
             deess: DeessP::default(),
@@ -633,6 +652,10 @@ impl Preset {
     pub fn eq_params(&self) -> EqParams {
         // the low cut is its own stage now (Preset::lowcut)
         EqParams { hp_hz: 0.0, low_db: self.eq.low, mid_hz: self.eq.mid_f, mid_db: self.eq.mid, mid_q: self.eq.mid_q, pres_hz: self.eq.pres_f, pres_db: self.eq.pres, pres_q: self.eq.pres_q, air_db: self.eq.air, hc_hz: self.eq.hc }
+    }
+
+    pub fn depop_params(&self) -> DepopParams {
+        DepopParams { cut_db: self.depop.cut, ..DepopParams::default() }
     }
 
     pub fn deess_params(&self) -> DeessParams {

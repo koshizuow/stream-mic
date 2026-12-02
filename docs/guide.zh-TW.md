@@ -87,13 +87,15 @@ stream-mic 會幫你的麥克風做降噪、EQ、去齒音、Gate、壓縮、空
 
 畫面下方的處理鏈，就是聲音實際經過的順序：
 
-    Denoise → EQ → De-esser → Gate → Compressor → Reverb → Limiter
+    Denoise → De-plosive → Low Cut → EQ → De-esser → Gate → Compressor → Reverb → Limiter
 
 - 燈亮表示這一段正在運作。
 - 橘色條表示這一段目前把聲音壓低了多少（GR）。
 - 點選任一段可以展開細節：
   - 「開」：開啟或關閉這一段。
   - 「耳機也要」：決定耳機裡聽不聽得到這一段的效果。像 Denoise 這種會造成延遲的處理，可以只套用在送出去的聲音上。
+
+**De-plosive**（預設關閉，要自己打開）處理噴麥：ㄅ、ㄆ吹進麥克風的那一下，把 300 Hz 以下壓低，其他時候不動聲音。它只作用在送出去的聲音，耳機聽不到（它多 5 ms 延遲）。有開 Denoise 時效果最好，因為能在噴麥到達前就先聽到。**Range** 是壓低多少。
 
 **Low Cut** 是 EQ 前面獨立的一段，切掉 80 Hz 左右以下的轟聲（每八度 12 dB），在細節裡調頻率。「厚薄」往薄轉時會把它調高。
 

@@ -1,6 +1,6 @@
 //! The chain (build-plan.md step 5): the stages in order, two paths, presets.
 //!
-//!   send:    denoise -> low cut -> EQ -> de-esser -> expander -> compressor -> reverb -> limiter   (to the virtual mic)
+//!   send:    denoise -> de-plosive -> low cut -> EQ -> de-esser -> expander -> compressor -> reverb -> limiter   (to the virtual mic)
 //!   monitor:            low cut -> EQ -> de-esser -> expander -> compressor -> reverb -> clipper   (to the headphones)
 //!
 //! The low cut is a stage of its own (2026-11-10; it was the EQ's first filter): the rumble is gone before the EQ
@@ -9,7 +9,11 @@
 //! The monitor path skips denoise (20 ms) so hearing yourself is quick (routing.md); its stages are a second set
 //! with the same settings. The reverb goes before the limiter so what it adds cannot pass the ceiling.
 //!
-//! Of all these only denoise (20 ms) and the limiter's look-ahead (2.15 ms) delay the sound; the others work sample by
+//! The de-plosive (send only) hears the mic itself, so with denoise before it a pop is known 20 ms early, and cuts the
+//! denoised signal; its split (a linear-phase low pass) adds 5 ms. design/dsp/depop.md.
+//!
+//! Of all these only denoise (20 ms), the de-plosive's split (5 ms, send only) and the limiter's look-ahead (2.15 ms)
+//! delay the sound; the others work sample by
 //! sample. So the monitor ends in a soft clipper at the same ceiling instead of the limiter: no delay at all, still no
 //! loud peaks in the ears, and it sounds like what is sent (user 2026-11-07: as little delay as possible when singing).
 //!
@@ -24,6 +28,7 @@ use std::time::Instant;
 
 use stream_mic_denoise::Denoise;
 use stream_mic_dsp::deesser::Deesser;
+use stream_mic_dsp::depop::Depop;
 use stream_mic_dsp::dynamics::{Compressor, Expander};
 use stream_mic_dsp::eq::{Eq, LowCut};
 use stream_mic_dsp::limiter::Limiter;
@@ -153,6 +158,9 @@ pub struct Chain {
     p: Preset,
     fs: f64,
     denoise: Option<Denoise>,
+    depop: Depop,
+    /// the de-plosive ran last block: turned on, it starts from a clean state (no old history in its split)
+    depop_was_on: bool,
     send: Path,
     monitor: Path,
     bypass: bool,
@@ -177,6 +185,8 @@ impl Chain {
         Ok(Chain {
             send: Path::new(&p, false),
             monitor: Path::new(&p, true),
+            depop: Depop::new(p.depop_params()),
+            depop_was_on: false,
             p,
             fs: 48000.0,
             denoise,
@@ -196,11 +206,12 @@ impl Chain {
         if let Some(d) = self.denoise.as_mut() {
             d.prepare(fs, max_block);
         }
+        self.depop.prepare(fs, max_block);
         self.send.prepare(fs, max_block);
         self.monitor.prepare(fs, max_block);
         self.xf_step = 1.0 / (0.010 * fs);
         // the dry signal for bypass, as long as the longest send path (denoise + limiter)
-        let longest = self.denoise.as_ref().map(|d| d.latency()).unwrap_or(0).max(self.ext.unwrap_or(0)) + self.send.lim.latency() + 1;
+        let longest = self.denoise.as_ref().map(|d| d.latency()).unwrap_or(0).max(self.ext.unwrap_or(0)) + self.depop.latency() + self.send.lim.latency() + 1;
         self.dry = vec![0.0; longest + 1];
         self.dry_pos = 0;
         self.max_block = max_block;
@@ -215,6 +226,7 @@ impl Chain {
         if let Some(d) = self.denoise.as_mut() {
             d.set_params(p.denoise_params());
         }
+        self.depop.set_params(p.depop_params());
         self.send.set(&p);
         self.monitor.set(&p);
         self.p = p;
@@ -230,26 +242,35 @@ impl Chain {
         self.bypass = on;
     }
 
-    /// Samples the send path's output lags its input
-    pub fn send_latency(&self) -> usize {
-        let d = if !self.p.on.denoise {
+    /// Samples denoise delays the send path (0 when it is off)
+    fn denoise_latency(&self) -> usize {
+        if !self.p.on.denoise {
             0
         } else if let Some(e) = self.ext {
             e
         } else {
             self.denoise.as_ref().map(|d| d.latency()).unwrap_or(0)
-        };
-        d + self.send.latency(&self.p.on)
+        }
     }
 
-    /// Samples the monitor lags the mic: the stages chosen for it (denoise and the limiter are the only ones that delay)
+    fn depop_latency(&self) -> usize {
+        if self.p.on.depop { self.depop.latency() } else { 0 }
+    }
+
+    /// Samples the send path's output lags its input
+    pub fn send_latency(&self) -> usize {
+        self.denoise_latency() + self.depop_latency() + self.send.latency(&self.p.on)
+    }
+
+    /// Samples the monitor lags the mic: the stages chosen for it (denoise and the limiter are the only ones that delay
+    /// there; the de-plosive is never in the monitor)
     pub fn monitor_latency(&self) -> usize {
         let m = self.p.on.and(&self.p.monitor);
-        let d = if m.denoise { self.send_latency() - self.send.latency(&self.p.on) } else { 0 };
+        let d = if m.denoise { self.denoise_latency() } else { 0 };
         d + self.monitor.latency(&m)
     }
 
-    /// Where the send path's delay comes from, samples: (denoise, the limiter's look-ahead)
+    /// Where the send path's delay comes from, samples: (denoise and the de-plosive, the limiter's look-ahead)
     pub fn send_parts(&self) -> (usize, usize) {
         let all = self.send_latency();
         let lim = self.send.latency(&self.p.on);
@@ -303,6 +324,16 @@ impl Chain {
             m[..n].copy_from_slice(if mon_on.denoise { &send[..n] } else { input });
             self.monitor.process(&mon_on, &mut m[..n], music, None);
         }
+        if on.depop {
+            // after the monitor took its copy: the de-plosive's 5 ms stay out of the headphones. It hears the mic, so
+            // behind denoise it knows a pop that much early
+            if !self.depop_was_on {
+                self.depop.reset();
+            }
+            self.depop.set_lag(self.denoise_latency());
+            self.depop.process_from(Some(input), &mut send[..n]);
+        }
+        self.depop_was_on = on.depop;
         self.send.process(&on, &mut send[..n], music, times.as_mut());
         self.times = times;
         // bypass, both outputs (the user hears what goes out): the input delayed by each path's latency, crossfaded
@@ -333,6 +364,7 @@ impl Chain {
         if let Some(d) = self.denoise.as_mut() {
             d.reset();
         }
+        self.depop.reset();
         self.send.prepare(self.fs, self.max_block);
         self.monitor.prepare(self.fs, self.max_block);
     }
@@ -412,6 +444,43 @@ mod tests {
             c.process_with(b, Some(&dn[i * 128..i * 128 + b.len()]), None, &mut s[i * 128..i * 128 + b.len()], None);
         }
         assert!(s == want);
+    }
+
+    #[test]
+    fn the_deplosive_goes_out_only() {
+        // on: the send 5 ms later and still the same whatever the block; the monitor neither later nor changed
+        let x = noise(48000, 11);
+        let mut p = Preset::built_in("sing").unwrap();
+        let (lat0, mon0, m_off) = {
+            let mut c = Chain::new(p.clone()).unwrap();
+            c.prepare(48000.0, 128);
+            let mut s = vec![0.0; x.len()];
+            let mut m = vec![0.0; x.len()];
+            for (i, b) in x.chunks(128).enumerate() {
+                c.process(b, None, &mut s[i * 128..i * 128 + b.len()], Some(&mut m[i * 128..i * 128 + b.len()]));
+            }
+            (c.send_latency(), c.monitor_latency(), m)
+        };
+        p.on.depop = true;
+        let run = |block: usize| {
+            let mut c = Chain::new(p.clone()).unwrap();
+            c.prepare(48000.0, block);
+            let mut s = vec![0.0; x.len()];
+            let mut m = vec![0.0; x.len()];
+            let mut i = 0;
+            while i < x.len() {
+                let j = (i + block).min(x.len());
+                c.process(&x[i..j], None, &mut s[i..j], Some(&mut m[i..j]));
+                i = j;
+            }
+            (c.send_latency(), c.monitor_latency(), s, m)
+        };
+        let (lat, mon, s, m) = run(128);
+        assert_eq!((lat, mon), (lat0 + 240, mon0));
+        assert!(m == m_off, "the monitor changed");
+        for b in [1, 480] {
+            assert!(run(b).2 == s, "block {b}");
+        }
     }
 
     #[test]
