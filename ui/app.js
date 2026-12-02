@@ -33,7 +33,7 @@ const I18N = {
     verb_note: '八種人聲用的風格，各自有不同的長度、音色、初期反射和預延遲；空間感旋鈕只調量。改了下面的數值就是自訂。', custom: '自訂',
     verb_note_pub: '照這一家公開的預設數值換算成這裡的參數；reverb 的算法不同，聽起來接近但不會一樣。空間感旋鈕只調量，改了下面的數值就是自訂。',
     fam_ours: '標準', fam_y: 'Y 家', fam_d: 'D 家', fam_f: 'F 家',
-    comp_clean: '乾淨', comp_opto: '光學式', comp_two: '光學兩鈕', comp_adv: '進階：手動壓縮器（乾淨、光學式，所有數值都能調）', auto_makeup: '自動補償（轉 Amount 時 Makeup 跟著補，音量不變）', comp_custom: '目前是模式的預設或自訂的值。', limit_mode: 'Limit（比 Compress 硬）',
+    comp_clean: '乾淨', comp_opto: '光學式', comp_fet: 'FET（1176 型）', comp_two: '光學兩鈕', comp_adv: '進階：手動壓縮器（乾淨、光學式、FET，所有數值都能調）', auto_makeup: '自動補償（轉 Amount 時 Makeup 跟著補，音量不變）', comp_custom: '目前是模式的預設或自訂的值。', limit_mode: 'Limit（比 Compress 硬）',
     comp_two_note: 'Amount 越大越早開始壓、壓得越多，放開也越快；壓縮曲線和時間都照實測的模型。像原機一樣，轉大 Amount 音量會變小，用 Makeup 補回來（或打開自動補償）。Threshold 在這裡只是把曲線對齊你的音量，自動設定會調。', auto_att: '自動起音（壓得越多越快）',
     comp_note: '光學式：壓得越多起音越快；放開時先很快回一大半，剩下的慢慢回來，壓得越久尾巴越慢。門檻和補償不變；改了下面的數值就是自訂。',
     eq_natural: '自然', eq_speech: '講話', eq_demud: '去悶', eq_phone: '電話', eq_custom: '目前是模式的預設或自訂的值。',
@@ -98,7 +98,7 @@ const I18N = {
     verb_note: 'Eight styles for a voice, each its own length, tone, early reflections and pre-delay; the Space knob sets only how much. Changing a value below makes it custom.', custom: 'Custom',
     verb_note_pub: 'This maker’s published preset values, turned into the settings here; the reverb itself is a different one, so it sounds close, not the same. The Space knob sets only how much; changing a value below makes it custom.',
     fam_ours: 'Standard', fam_y: 'Y', fam_d: 'D', fam_f: 'F',
-    comp_clean: 'Clean', comp_opto: 'Optical', comp_two: 'Optical, two knobs', comp_adv: 'Advanced: manual compressor (Clean, Optical, every value)', auto_makeup: 'Automatic makeup (Makeup follows Amount, the level stays)', limit_mode: 'Limit (harder than Compress)',
+    comp_clean: 'Clean', comp_opto: 'Optical', comp_fet: 'FET (1176-like)', comp_two: 'Optical, two knobs', comp_adv: 'Advanced: manual compressor (Clean, Optical, FET, every value)', auto_makeup: 'Automatic makeup (Makeup follows Amount, the level stays)', limit_mode: 'Limit (harder than Compress)',
     comp_two_note: 'More Amount compresses earlier and more, and lets go faster; the curve and the times are the measured model’s. As on the original, more Amount makes it quieter: bring it back with Makeup (or turn on the automatic makeup). Threshold here only lines the curve up with your level; auto setup sets it.',
     comp_custom: 'The mode’s own values, or custom. ', auto_att: 'Automatic attack (faster the more it reduces)',
     comp_note: 'Optical: the attack gets faster the more it reduces; letting go, most comes back quickly and the rest slowly, the slower the longer it was reducing. Threshold and makeup stay; changing a value below makes it custom.',
@@ -176,7 +176,7 @@ const VERB_STYLES = VERB_FAMILIES.flatMap(([, l]) => l);
 const EQ_FAMILIES = [['ours', [['natural', t0('eq_natural')], ['speech', t0('eq_speech')], ['demud', t0('eq_demud')], ['phone', t0('eq_phone')]]], ['f', [['f-clean', 'Clean'], ['f-warm', 'Warm'], ['f-bright', 'Bright'], ['f-radio', 'Radio']]]];
 let eqFam = null;
 // the compressor's styles (crates/chain/src/preset.rs COMP_STYLES)
-const COMP_STYLES = [['two-knob', t0('comp_two')], ['clean', t0('comp_clean')], ['opto', t0('comp_opto')]];
+const COMP_STYLES = [['two-knob', t0('comp_two')], ['clean', t0('comp_clean')], ['opto', t0('comp_opto')], ['fet', t0('comp_fet')]];
 // the two-knob mode's knobs (layout A draws them as knobs; B as sliders)
 const CKNOBS = [{ id: 'amount', min: 0, max: () => 100, step: 1, name: () => 'Amount', word: (v) => String(Math.round(v)) },
   { id: 'makeup', min: 0, max: () => 18, step: 0.5, name: () => 'Makeup', word: (v) => '+' + (+v).toFixed(1) + ' dB' }];

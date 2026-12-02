@@ -10,6 +10,14 @@
 //! been reducing, the slower the slow stage (a memory that charges in about 10 s). Off unless `rel2_ms` > 0 or
 //! `att_auto`, and then the same as before.
 //!
+//! FET style (comp-styles.md, after the music repo's fx.compressor style 'fet', 2026-11-30, from Moore 2017's 1176
+//! measurements): the plain engine with fast times, three additions, each off at 0. The reduction levels off at
+//! `cap_db` (soft over 2 dB: a very loud input goes back to 1:1). The release is program-dependent: a slow part
+//! charges (300 ms) while the reduction is held and lets go over `prog_rel_ms`; the reduction is the larger of the two,
+//! so a short peak recovers fast and a sustained stretch slowly. And it colours while it compresses: a second and a
+//! third harmonic (`h3` times the second's level), together `thd10` of the signal at 10 dB of reduction at 4:1,
+//! following Moore's curve over the reduction and the ratio, none without reduction.
+//!
 //! Expander: the detector only says how loud it is; how fast the gain opens and closes is set on
 //! the gain itself, in dB per time, with a hold. Plugin expanders close later the louder you spoke
 //! (the detector falls from your level to the threshold), measured 170 to 480 ms for "100 ms".
@@ -86,6 +94,14 @@ pub struct CompParams {
     pub att_auto: bool,
     /// A measured static curve in place of threshold, ratio and knee (the two-knob optical mode).
     pub curve: Option<GrCurve>,
+    /// The FET style's: the reduction levels off at this many dB (soft), 0 = no limit.
+    pub cap_db: f64,
+    /// The FET style's program-dependent release: the slow part's release, ms; 0 = off.
+    pub prog_rel_ms: f64,
+    /// The FET style's colour: THD at 10 dB of reduction at 4:1 (a fraction, Moore measured 0.003); 0 = clean.
+    pub thd10: f64,
+    /// The colour's third harmonic against the second (1: equal).
+    pub h3: f64,
 }
 
 /// Gain reduction (dB, >= 0) at evenly spaced input levels; straight lines between them, the ends held.
@@ -111,7 +127,7 @@ impl GrCurve {
 impl Default for CompParams {
     /// The talk preset.
     fn default() -> Self {
-        CompParams { thr_db: -24.0, ratio: 3.0, knee_db: 6.0, att_ms: 10.0, rel_ms: 120.0, makeup_db: 6.0, sc_hp_hz: 100.0, rel2_ms: 0.0, slow: 0.0, memory: 0.0, att_auto: false, curve: None }
+        CompParams { thr_db: -24.0, ratio: 3.0, knee_db: 6.0, att_ms: 10.0, rel_ms: 120.0, makeup_db: 6.0, sc_hp_hz: 100.0, rel2_ms: 0.0, slow: 0.0, memory: 0.0, att_auto: false, curve: None, cap_db: 0.0, prog_rel_ms: 0.0, thd10: 0.0, h3: 1.0 }
     }
 }
 
@@ -123,11 +139,53 @@ impl CompParams {
     /// how much to reduce (dB, >= 0) for a sidechain level `xg`
     #[inline]
     fn reduce(&self, xg: f64) -> f64 {
-        match &self.curve {
+        let g = match &self.curve {
             Some(c) => c.at(xg),
             None => xg - compress_curve(xg, self.thr_db, self.ratio, self.knee_db),
+        };
+        if self.cap_db > 0.0 && g > self.cap_db - 8.0 * CAP_KNEE {
+            // a smooth minimum of g and the cap
+            self.cap_db - CAP_KNEE * (1.0 + crate::m::exp((self.cap_db - g) / CAP_KNEE)).ln()
+        } else {
+            g
         }
     }
+}
+
+/// how softly the FET style's reduction levels off at its cap, dB
+const CAP_KNEE: f64 = 2.0;
+/// the FET style's slow release part charges this fast while the reduction is held, ms
+const PROG_CHARGE_MS: f64 = 300.0;
+/// the colour's level detector, ms (an RMS over about this long)
+const COLOR_ENV_MS: f64 = 10.0;
+
+/// Moore (2017) fig. 6-17: THD (%) of a 1 kHz tone through an 1176 against its reduction (dB), per ratio
+const FET_GR: [f64; 7] = [0.0, 1.0, 3.0, 5.0, 7.0, 10.0, 20.0];
+const FET_THD: [(f64, [f64; 7]); 4] = [
+    (4.0, [0.0, 0.11, 0.15, 0.19, 0.23, 0.30, 0.47]),
+    (8.0, [0.0, 0.16, 0.23, 0.28, 0.33, 0.39, 0.54]),
+    (12.0, [0.0, 0.20, 0.28, 0.33, 0.39, 0.47, 0.60]),
+    (20.0, [0.0, 0.29, 0.36, 0.41, 0.47, 0.57, 0.67]),
+];
+
+fn interp(x: f64, xs: &[f64; 7], ys: &[f64; 7]) -> f64 {
+    let x = x.clamp(xs[0], xs[6]);
+    let i = xs.iter().rposition(|&v| v <= x).unwrap_or(0).min(5);
+    ys[i] + (ys[i + 1] - ys[i]) * (x - xs[i]) / (xs[i + 1] - xs[i])
+}
+
+/// The FET style's distortion (a fraction) at `gr` dB of reduction: Moore's curve, between the measured ratios
+/// (clamped to 4..20), scaled so 4:1 at 10 dB is `thd10`
+pub fn fet_thd(gr: f64, ratio: f64, thd10: f64) -> f64 {
+    let r = ratio.clamp(4.0, 20.0);
+    let hi = FET_THD.iter().position(|(q, _)| *q >= r).unwrap_or(3);
+    let lo = FET_THD.iter().rposition(|(q, _)| *q <= r).unwrap_or(0);
+    let c = |k: usize| interp(gr.max(0.0), &FET_GR, &FET_THD[k].1) / 100.0;
+    let t = if hi == lo { c(lo) } else { c(lo) + (c(hi) - c(lo)) * (r - FET_THD[lo].0) / (FET_THD[hi].0 - FET_THD[lo].0) };
+    t * (thd10 / 0.003)
+}
+
+impl CompParams {
 }
 
 /// how fast the optical memory charges (while reducing more than 1 dB) and empties again, s
@@ -150,11 +208,19 @@ pub struct Compressor {
     ys: f64,
     mem: f64,
     km: f64,
+    // the FET style's: the slow release part's charge and release coefficients and state; the colour's detector,
+    // its coefficient and the 20 Hz high pass on its second harmonic
+    ac: f64,
+    ap: f64,
+    yp: f64,
+    ae: f64,
+    e2: f64,
+    hp: Svf,
 }
 
 impl Compressor {
     pub fn new(p: CompParams) -> Self {
-        let mut c = Compressor { p, fs: 48000.0, aa: 0.0, ar: 0.0, sc: Svf::default(), y1: 0.0, yl: 0.0, ar2: 0.0, yf: 0.0, ys: 0.0, mem: 0.0, km: 0.0 };
+        let mut c = Compressor { p, fs: 48000.0, aa: 0.0, ar: 0.0, sc: Svf::default(), y1: 0.0, yl: 0.0, ar2: 0.0, yf: 0.0, ys: 0.0, mem: 0.0, km: 0.0, ac: 0.0, ap: 0.0, yp: 0.0, ae: 0.0, e2: 0.0, hp: Svf::default() };
         c.update();
         c
     }
@@ -164,6 +230,10 @@ impl Compressor {
         self.ar = alpha(self.p.rel_ms, self.fs);
         self.ar2 = alpha(self.p.rel2_ms, self.fs);
         self.km = 1.0 / (MEM_S * self.fs);
+        self.ac = alpha(PROG_CHARGE_MS, self.fs);
+        self.ap = alpha(self.p.prog_rel_ms, self.fs);
+        self.ae = alpha(COLOR_ENV_MS, self.fs);
+        self.hp.set_now(Coefs::design(Kind::HighPass, 20.0, std::f64::consts::FRAC_1_SQRT_2, 0.0, self.fs));
         let kind = if self.p.sc_hp_hz > 0.0 { Kind::HighPass } else { Kind::Off };
         // The detector state carries over, so a change takes effect smoothly on its own.
         self.sc.set_now(Coefs::design(kind, self.p.sc_hp_hz, std::f64::consts::FRAC_1_SQRT_2, 0.0, self.fs));
@@ -192,13 +262,31 @@ impl Stage for Compressor {
         if p.opto() {
             return self.process_opto(x);
         }
+        let color = p.thd10 > 0.0;
+        let (k2n, k3n) = (1.0 / (1.0 + p.h3 * p.h3).sqrt(), p.h3 / (1.0 + p.h3 * p.h3).sqrt());
         for s in x.iter_mut() {
             let v = *s as f64;
             let xg = db(self.sc.tick(v));
             let xl = p.reduce(xg);
             self.y1 = xl.max(self.ar * self.y1 + (1.0 - self.ar) * xl);
-            self.yl = self.aa * self.yl + (1.0 - self.aa) * self.y1;
-            *s = (v * undb(p.makeup_db - self.yl)) as f32;
+            let mut g = self.y1;
+            if p.prog_rel_ms > 0.0 {
+                let a = if self.y1 > self.yp { self.ac } else { self.ap };
+                self.yp = a * self.yp + (1.0 - a) * self.y1;
+                g = g.max(self.yp);
+            }
+            self.yl = self.aa * self.yl + (1.0 - self.aa) * g;
+            let mut w = v * undb(p.makeup_db - self.yl);
+            if color {
+                // the signal over its own envelope u through T2 = 2u^2 - 1 and T3 = 4u^3 - 3u: a sine gives exactly
+                // its second and third harmonic at its own amplitude; the second's DC taken off by the high pass
+                self.e2 = self.ae * self.e2 + (1.0 - self.ae) * w * w;
+                let env = self.e2.sqrt() * std::f64::consts::SQRT_2 + 1e-9;
+                let u = (w / env).clamp(-1.0, 1.0);
+                let t = fet_thd(self.yl, p.ratio, p.thd10);
+                w += t * k2n * self.hp.tick(env * (2.0 * u * u - 1.0)) - t * k3n * env * (4.0 * u * u * u - 3.0 * u);
+            }
+            *s = w as f32;
         }
     }
 
@@ -209,6 +297,9 @@ impl Stage for Compressor {
         self.yf = 0.0;
         self.ys = 0.0;
         self.mem = 0.0;
+        self.yp = 0.0;
+        self.e2 = 0.0;
+        self.hp.reset();
     }
 }
 

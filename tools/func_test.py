@@ -118,6 +118,13 @@ def comp_styles():
     check("optical style: its values", (c["style"], c["ratio"], c["knee"], c["att"], c["rel"], c["rel2"], c["slow"], c["memory"], c["auto_att"])
           == ("opto", 3.0, 12.0, 80.0, 40.0, 700.0, 35.0, 50.0, True), c)
     check("a style keeps the threshold and makeup", (c["thr"], c["makeup"]) == (thr, mk))
+    v = post({"preset": {"comp": {"style": "fet"}}})
+    c = v["preset"]["comp"]
+    check("FET style: its values", (c["style"], c["ratio"], c["knee"], c["att"], c["rel"], c["cap"], c["prog_rel"], c["color"])
+          == ("fet", 4.0, 3.0, 0.25, 100.0, 18.0, 400.0, 0.3), c)
+    v = post({"preset": {"comp": {"style": "opto"}}})
+    c = v["preset"]["comp"]
+    check("from FET to optical: none of FET's additions", (c["cap"], c["prog_rel"], c["color"]) == (0.0, 0.0, 0.0), c)
     v = post({"preset": {"comp": {"thr": -30}}})
     check("the threshold is not the style's", v["preset"]["comp"]["style"] == "opto")
     v = post({"preset": {"comp": {"rel2": 900}}})
