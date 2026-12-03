@@ -198,8 +198,10 @@ pub struct Counters {
     pub send_lim: AtomicU64,
     pub mon_dn: AtomicU64,
     pub mon_lim: AtomicU64,
-    /// what denoise adds when it is on (the model and the worker's margin), samples
+    /// what denoise adds when it is on (the model and the worker's margin, and a voice stage's share), samples
     pub dn_lat: AtomicU64,
+    /// a voice stage's share of the send path's delay, samples (0 without one)
+    pub send_voice: AtomicU64,
     /// microseconds the mic callback has spent in all, for the CPU figure
     pub busy_us: AtomicU64,
     /// samples of the virtual mic the guard bent (the voice plus the computer's sound went over its knee)
@@ -242,6 +244,8 @@ pub struct Shared {
     /// a mic stream is there (set on the main loop's thread, read on the data thread: without one the computer
     /// sound's callback runs the chain, on silence)
     pub mic_live: AtomicBool,
+    /// a voice stage after denoise (voice.rs), set once before the audio starts
+    pub voice: Mutex<Option<crate::voice::SharedVoice>>,
 }
 
 impl Shared {
@@ -267,6 +271,7 @@ impl Shared {
             hist_buf: Mutex::new(HistBuf::default()),
             setup_cancel: AtomicBool::new(false),
             mic_live: AtomicBool::new(false),
+            voice: Mutex::new(None),
         }
     }
 

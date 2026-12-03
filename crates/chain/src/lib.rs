@@ -17,6 +17,11 @@
 //! sample. So the monitor ends in a soft clipper at the same ceiling instead of the limiter: no delay at all, still no
 //! loud peaks in the ears, and it sounds like what is sent (user 2026-11-07: as little delay as possible when singing).
 //!
+//! A voice stage (someone else's, given to the engine: a voice changer) runs on the denoise thread right after
+//! denoise, so it gets the cleaned voice and every stage here works on what it made. While there is one, the send
+//! path always takes the worker's output, denoise on or off, and its latency (`set_voice_latency`) is part of the
+//! external delay. The monitor still starts from the mic unless denoise is chosen for it.
+//!
 //! Bypass (hear the raw voice) glides over 10 ms to the input delayed by the send path's latency, so the timing
 //! does not jump. A stage switched off is skipped; denoise off also takes its 20 ms out of the send path.
 
@@ -173,6 +178,8 @@ pub struct Chain {
     /// denoise done outside (the engine's worker thread, with this many samples of latency): the send path is given
     /// the denoised signal instead of running the model here
     ext: Option<usize>,
+    /// the part of `ext` that is a voice stage after denoise (0: none); with one the worker's output is always used
+    voice: usize,
     /// seconds per stage since the last `take_times` (when profiling)
     pub times: Option<[f64; 8]>,
 }
@@ -197,6 +204,7 @@ impl Chain {
             dry_pos: 0,
             max_block: 0,
             ext: None,
+            voice: 0,
             times: None,
         })
     }
@@ -238,16 +246,32 @@ impl Chain {
         self.ext = latency;
     }
 
+    /// A voice stage runs after denoise on the worker, delaying by `latency` samples (included in the external
+    /// latency the engine gives, which then holds whether denoise is on or not). None: no voice stage.
+    pub fn set_voice_latency(&mut self, latency: Option<usize>) {
+        self.voice = latency.unwrap_or(0);
+    }
+
+    /// The worker's output is what the send path starts from: denoise on, or a voice stage there
+    fn front_ext(&self) -> bool {
+        self.ext.is_some() && (self.p.on.denoise || self.voice > 0)
+    }
+
+    /// Samples the voice stage delays the send path (0 without one)
+    pub fn voice_latency(&self) -> usize {
+        if self.front_ext() && self.voice > 0 { self.voice } else { 0 }
+    }
+
     pub fn set_bypass(&mut self, on: bool) {
         self.bypass = on;
     }
 
-    /// Samples denoise delays the send path (0 when it is off)
+    /// Samples the front (denoise, and a voice stage after it) delays the send path (0 when neither runs)
     fn denoise_latency(&self) -> usize {
-        if !self.p.on.denoise {
+        if self.front_ext() {
+            self.ext.unwrap_or(0)
+        } else if !self.p.on.denoise {
             0
-        } else if let Some(e) = self.ext {
-            e
         } else {
             self.denoise.as_ref().map(|d| d.latency()).unwrap_or(0)
         }
@@ -270,9 +294,10 @@ impl Chain {
         d + self.monitor.latency(&m)
     }
 
-    /// Where the send path's delay comes from, samples: (denoise, the de-plosive's split, the limiter's look-ahead)
+    /// Where the send path's delay comes from, samples: (denoise, the de-plosive's split, the limiter's look-ahead);
+    /// a voice stage's share is `voice_latency`, apart
     pub fn send_parts(&self) -> (usize, usize, usize) {
-        (self.denoise_latency(), self.depop_latency(), self.send.latency(&self.p.on))
+        (self.denoise_latency() - self.voice_latency(), self.depop_latency(), self.send.latency(&self.p.on))
     }
 
     /// Where the monitor's delay comes from, samples: (denoise, the limiter's look-ahead)
@@ -297,13 +322,13 @@ impl Chain {
     }
 
     /// As `process`, with denoise done outside (set_external_denoise): `denoised` is the input through it, as late
-    /// as it said. Used only while the preset has denoise on.
+    /// as it said. Used while the preset has denoise on, or always with a voice stage.
     pub fn process_with(&mut self, input: &[f32], denoised: Option<&[f32]>, music: Option<&[f32]>, send: &mut [f32], monitor: Option<&mut [f32]>) {
         let n = input.len();
         let on = self.p.on.clone();
         let mut times = self.times.take();
         match denoised {
-            Some(d) if on.denoise && self.ext.is_some() => send[..n].copy_from_slice(&d[..n]),
+            Some(d) if self.front_ext() => send[..n].copy_from_slice(&d[..n]),
             _ => send[..n].copy_from_slice(input),
         }
         let mon_on = on.and(&self.p.monitor);
@@ -525,6 +550,46 @@ mod tests {
             assert_eq!(s[i], x[i - ls], "send at {i}");
             assert_eq!(m[i], x[i - lm], "monitor at {i}");
         }
+    }
+
+    #[test]
+    fn a_voice_stage_is_used_with_denoise_off_too() {
+        // the worker's output (here: the mic halved, 2000 samples late) goes out whether denoise is on or not, and
+        // its delay is counted; the voice stage's share is reported apart; the monitor still starts from the mic
+        let x = noise(48000, 11);
+        let (lat, voice) = (3000, 2000);
+        let front: Vec<f32> = (0..x.len()).map(|i| if i >= lat { 0.5 * x[i - lat] } else { 0.0 }).collect();
+        let p = Preset::built_in("talk-directional").unwrap();
+        assert!(!p.on.denoise);
+        let want = {
+            let mut c = Chain::new(p.clone()).unwrap();
+            c.prepare(48000.0, 128);
+            let mut s = vec![0.0; x.len()];
+            for (i, b) in front.chunks(128).enumerate() {
+                c.process(b, None, &mut s[i * 128..i * 128 + b.len()], None);
+            }
+            s
+        };
+        let mut c = Chain::new(p.clone()).unwrap();
+        c.set_external_denoise(Some(lat));
+        c.set_voice_latency(Some(voice));
+        c.prepare(48000.0, 128);
+        assert_eq!(c.send_latency(), lat + 103);
+        assert_eq!(c.voice_latency(), voice);
+        assert_eq!(c.send_parts(), (lat - voice, 0, 103));
+        assert_eq!(c.monitor_latency(), 0);
+        let (mut s, mut m) = (vec![0.0; x.len()], vec![0.0; x.len()]);
+        for (i, b) in x.chunks(128).enumerate() {
+            let r = i * 128..i * 128 + b.len();
+            c.process_with(b, Some(&front[r.clone()]), None, &mut s[r.clone()], Some(&mut m[r]));
+        }
+        assert!(s == want);
+        let mon = run("talk-directional", &x, 128).1;
+        assert!(m == mon, "the monitor is the mic's, as without a voice stage");
+        // no voice stage, denoise off: the worker's output is not used, as before
+        c.set_voice_latency(None);
+        assert_eq!(c.send_latency(), 103);
+        assert_eq!(c.voice_latency(), 0);
     }
 
     #[test]

@@ -20,10 +20,12 @@ mod proc;
 pub use proc::ui_lang;
 mod setup;
 pub mod state;
+pub mod voice;
 
 use std::sync::Arc;
 
 pub use state::Shared;
+pub use voice::{SharedVoice, VoiceStage};
 
 fn arg(args: &[String], k: &str) -> Option<String> {
     args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned())
@@ -41,6 +43,11 @@ pub struct Engine {
 /// Options: --preset NAME, --mic NODE, --out NODE, --quantum 128, --port 8790, --set knob=v,..., --no-monitor, --fresh.
 /// Fails when the port is taken: most likely stream-mic is already running (two would make two virtual mics).
 pub fn start(args: &[String]) -> Result<Engine, String> {
+    start_with(args, None)
+}
+
+/// As `start`, with a voice stage after denoise (voice.rs): for a program that embeds the engine
+pub fn start_with(args: &[String], voice: Option<Box<dyn VoiceStage>>) -> Result<Engine, String> {
     let fresh = args.iter().any(|a| a == "--fresh");
     let mut cfg = if fresh { None } else { state::Cfg::load() }.unwrap_or_default();
     if let Some(p) = arg(args, "--preset") {
@@ -64,6 +71,7 @@ pub fn start(args: &[String]) -> Result<Engine, String> {
         cfg.out = Some(o);
     }
     let shared = Arc::new(state::Shared::new(cfg, !fresh));
+    *shared.voice.lock().unwrap() = voice.map(|v| Arc::new(std::sync::Mutex::new(v)));
     let port: u16 = arg(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(8790);
     let port = http::start(shared.clone(), port).map_err(|e| format!("port {port}: {e}"))?;
     loopdet::start(shared.clone(), proc::RATE as usize);

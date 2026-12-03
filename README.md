@@ -52,6 +52,10 @@ The chain, in order: Denoise (DeepFilterNet3, low-latency model) → De-plosive 
 bell, a presence bell, 10 kHz shelf, high cut) → De-esser → Gate (expander) → Compressor → Reverb → Limiter (-1 dBTP). The DSP is in `crates/dsp`, the
 chain and the presets in `crates/chain`, the auto setup in `crates/chain/src/autoset.rs`.
 
+A program that embeds the engine can add a voice stage of its own right after denoise (`start_with`, a
+`VoiceStage` in `crates/engine/src/voice.rs`): it runs on the denoise thread, reports its delay, and every stage after
+it works on what it made. stream-mic itself has none.
+
 ## Building from source
 
 Rust (stable) on either system.
