@@ -312,7 +312,7 @@ const fmtP = (v, step) => (step < 1 ? (+v).toFixed(step < 0.1 ? 2 : 1) : String(
 // a detail slider's value as shown: the high cut at its top is off
 const pText = (sid, id, v, q) => ((id === 'hc' && (+v >= 20000 || +v === 0)) || (sid === 'verb' && id === 'lowcut' && +v === 0) || (sid === 'comp' && id === 'rel2' && +v === 0) ? t('w_off') : fmtP(v, q[4]) + (q[5] ? ' ' + q[5] : ''));
 // the de-plosive's split: the engine reports it while it is on; 5 ms (a 10 ms linear-phase low pass) when it is off
-const stageLatency = (id) => (id === 'denoise' ? ST.denoise_ms || 20 : id === 'lim' ? ST.send_limiter_ms || 2.1 : id === 'depop' ? ST.send_depop_ms || 5 : 0);
+const stageLatency = (id) => (id === 'denoise' ? (ST.denoise_ms || 20) - (ST.send_voice_ms || 0) : id === 'lim' ? ST.send_limiter_ms || 2.1 : id === 'depop' ? ST.send_depop_ms || 5 : 0);
 const msText = (ms) => (ms ? (Math.round(ms * 10) / 10).toFixed(ms % 1 ? 1 : 0) : '0') + ' ms';
 function setKnob(id, v) {
   P().knobs[id] = v;

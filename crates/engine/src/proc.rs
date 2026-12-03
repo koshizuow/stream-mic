@@ -338,6 +338,7 @@ impl Rt {
         c.mon_lat.store(self.chain.monitor_latency() as u64, Ordering::Relaxed);
         let ((sd, sp, sl), (md, ml)) = (self.chain.send_parts(), self.chain.monitor_parts());
         c.send_dn.store(sd as u64, Ordering::Relaxed);
+        c.send_voice.store(self.chain.voice_latency() as u64, Ordering::Relaxed);
         c.send_depop.store(sp as u64, Ordering::Relaxed);
         c.send_lim.store(sl as u64, Ordering::Relaxed);
         c.mon_dn.store(md as u64, Ordering::Relaxed);
@@ -374,6 +375,7 @@ impl Rt {
         let dn = dnworker::start(shared.clone(), cfg.preset.denoise_params(), RATE as f64)?;
         // the bypass's dry delay is sized in prepare for the longest the denoise delay may grow to
         chain.set_external_denoise(Some(dn.model + crate::dnworker::MARGIN_MAX));
+        chain.set_voice_latency((dn.voice > 0).then_some(dn.voice));
         chain.prepare(RATE as f64, MAX_BLOCK);
         chain.set_external_denoise(Some(dn.latency));
         shared.count.dn_lat.store(dn.latency as u64, Ordering::Relaxed);

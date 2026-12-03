@@ -6,6 +6,10 @@
 //! The mic always goes through (cheap copies); the model runs only while the preset has denoise on, otherwise the
 //! samples pass straight back, so the timing never changes and turning it on needs no handshake: the model starts
 //! from a fresh state.
+//!
+//! A voice stage (voice.rs) runs here too, after denoise. With one, the voice always comes back as late as the model
+//! would make it (denoise off: a plain delay of the model's length) plus the stage's own delay, so denoise on or off
+//! never moves it, and the chain always takes it.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -95,8 +99,10 @@ pub struct DnLink {
     pub thread: Thread,
     /// samples between handing the mic over and getting it back denoised: the model's latency plus the slack
     pub latency: usize,
-    /// the model's own latency (latency minus the slack)
+    /// the model's own latency and a voice stage's after it (latency minus the slack)
     pub model: usize,
+    /// the voice stage's part of `model` (0 without one)
+    pub voice: usize,
     /// what the calibration measured: the hops' 99th percentile and longest, microseconds
     pub p99_us: u64,
     pub max_us: u64,
@@ -109,6 +115,8 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
     let (t2, f2) = (to.clone(), from.clone());
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
+    let voice = shared.voice.lock().unwrap().clone();
+    let vlat = voice.as_ref().map(|v| v.lock().unwrap().latency()).unwrap_or(0);
     let (ready, wait) = std::sync::mpsc::channel::<Result<(usize, u64, u64), String>>();
     let handle = std::thread::Builder::new()
         .name("denoise".into())
@@ -144,6 +152,12 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
                 .collect();
             us.sort_unstable();
             d.reset();
+            if let Some(v) = voice.as_ref() {
+                v.lock().unwrap().reset();
+            }
+            // denoise off with a voice stage: the model's delay all the same
+            let mut hold = vec![0.0f32; if voice.is_some() { d.latency() } else { 0 }];
+            let mut hold_pos = 0;
             let _ = ready.send(Ok((d.latency(), us[us.len() * 99 / 100], us[us.len() - 1])));
             let mut buf = vec![0.0f32; 4096];
             let mut gen = 0;
@@ -161,6 +175,9 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
                         if now && !on {
                             d.reset();
                         }
+                        if !now && on {
+                            hold.fill(0.0);
+                        }
                         on = now;
                         d.set_params(c.preset.denoise_params());
                     }
@@ -174,16 +191,25 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
                     if us > 5000 {
                         shared.count.dn_slow.fetch_add(1, Ordering::Relaxed);
                     }
+                } else if !hold.is_empty() {
+                    for v in buf[..n].iter_mut() {
+                        std::mem::swap(v, &mut hold[hold_pos]);
+                        hold_pos = (hold_pos + 1) % hold.len();
+                    }
+                }
+                if let Some(v) = voice.as_ref() {
+                    v.lock().unwrap().process(&mut buf[..n]);
                 }
                 f2.push(&buf[..n]);
             }
         })
         .map_err(|e| e.to_string())?;
     let (model, p99_us, max_us) = wait.recv().map_err(|e| e.to_string())??;
+    let model = model + vlat;
     let margin = margin_env().unwrap_or_else(|| margin_for(p99_us)).min(MARGIN_MAX);
     // the slack, as silence, before anything comes back
     from.push(&vec![0.0; margin]);
-    Ok(DnLink { stop, to, from, thread: handle.thread().clone(), latency: model + margin, model, p99_us, max_us })
+    Ok(DnLink { stop, to, from, thread: handle.thread().clone(), latency: model + margin, model, voice: vlat, p99_us, max_us })
 }
 
 impl Drop for DnLink {
@@ -196,6 +222,57 @@ impl Drop for DnLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// halves the voice and delays it by its buffer's length, like a voice changer would (less nicely)
+    struct Half(Vec<f32>, usize);
+    impl crate::voice::VoiceStage for Half {
+        fn latency(&self) -> usize {
+            self.0.len()
+        }
+        fn process(&mut self, x: &mut [f32]) {
+            for v in x.iter_mut() {
+                let y = self.0[self.1];
+                self.0[self.1] = 0.5 * *v;
+                *v = y;
+                self.1 = (self.1 + 1) % self.0.len();
+            }
+        }
+        fn reset(&mut self) {
+            self.0.fill(0.0);
+        }
+    }
+
+    #[test]
+    fn a_voice_stage_comes_back_as_late_as_it_says() {
+        // denoise off (every built-in preset): the voice back halved, as late as the model's delay, the stage's and
+        // the slack, which is what the chain is told
+        let shared = Arc::new(Shared::new(crate::state::Cfg::default(), false));
+        assert!(!shared.cfg.lock().unwrap().preset.on.denoise);
+        let stage: Box<dyn crate::voice::VoiceStage> = Box::new(Half(vec![0.0; 2400], 0));
+        *shared.voice.lock().unwrap() = Some(Arc::new(std::sync::Mutex::new(stage)));
+        let link = start(shared.clone(), shared.cfg.lock().unwrap().preset.denoise_params(), 48000.0).unwrap();
+        assert_eq!(link.voice, 2400);
+        assert!(link.model > 2400 && link.latency > link.model);
+        let x: Vec<f32> = (0..24000).map(|i| ((i * 7919) % 1000) as f32 / 1000.0 - 0.5).collect();
+        let mut got = Vec::new();
+        let mut b = [0.0f32; 256];
+        for c in x.chunks(128) {
+            link.to.push(c);
+            link.thread.unpark();
+        }
+        // as many samples come back as went in, plus the slack put in at the start
+        let margin = link.latency - link.model;
+        while got.len() < x.len() + margin {
+            let n = link.from.pop(&mut b);
+            got.extend_from_slice(&b[..n]);
+            if n == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let l = link.latency;
+        assert!(got[..l].iter().all(|&v| v == 0.0));
+        assert!(x[..got.len() - l].iter().enumerate().all(|(i, &v)| got[l + i] == 0.5 * v));
+    }
 
     #[test]
     fn spsc_in_order_across_threads() {
