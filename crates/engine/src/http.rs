@@ -150,6 +150,9 @@ pub fn state(shared: &Shared) -> Value {
         o.insert("app".into(), json!(shared.in_app.load(Ordering::Relaxed)));
         o.insert("autostart".into(), json!(crate::autostart::enabled()));
         o.insert("autostart_ok".into(), json!(crate::autostart::supported()));
+        if let Some(vc) = shared.voice_ctl.lock().unwrap().clone() {
+            o.insert("voice_ctl".into(), vc.state());
+        }
         o.insert(
             "builtins".into(),
             Value::Array(
@@ -187,6 +190,14 @@ pub fn apply(shared: &Shared, v: &Value) -> Result<(), String> {
     if let Some(b) = v.get("autostart").and_then(Value::as_bool) {
         crate::autostart::set(b)?;
     }
+    if let Some(m) = v.get("voice_ctl").and_then(Value::as_object) {
+        let vc = shared.voice_ctl.lock().unwrap().clone().ok_or("no voice stage controls")?;
+        for (k, x) in m {
+            if vc.set(k, x)? {
+                shared.voice_changed();
+            }
+        }
+    }
     let mut err = None;
     let mut saved = None;
     shared.set_cfg(|cfg| {
@@ -218,7 +229,7 @@ pub fn apply(shared: &Shared, v: &Value) -> Result<(), String> {
         let mut cur = serde_json::to_value(&*cfg).unwrap_or(Value::Null);
         if let (Some(o), Some(m)) = (cur.as_object_mut(), v.as_object()) {
             for (k, x) in m {
-                if !matches!(k.as_str(), "preset_name" | "reset_preset" | "knobs" | "bypass" | "edited" | "builtins") {
+                if !matches!(k.as_str(), "preset_name" | "reset_preset" | "knobs" | "bypass" | "edited" | "builtins" | "voice_ctl") {
                     if let Some(y) = o.get_mut(k) {
                         merge(y, x);
                     }
@@ -434,5 +445,45 @@ fn events(mut c: TcpStream, shared: &Shared) -> std::io::Result<()> {
         });
         write!(c, "event: meters\ndata: {m}\n\n")?;
         c.flush()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Arc;
+
+    struct Ctl(AtomicU32);
+    impl crate::voice::VoiceControls for Ctl {
+        fn state(&self) -> Value {
+            json!({ "title": "t", "items": [{ "key": "pitch", "kind": "range", "value": self.0.load(Ordering::Relaxed) }] })
+        }
+        fn set(&self, key: &str, v: &Value) -> Result<bool, String> {
+            match key {
+                "pitch" => {
+                    self.0.store(v.as_u64().ok_or("a number")? as u32, Ordering::Relaxed);
+                    Ok(false)
+                }
+                "mode" => Ok(true),
+                _ => Err(format!("no {key}")),
+            }
+        }
+    }
+
+    #[test]
+    fn a_voice_stage_card_is_shown_and_set_and_asks_for_a_restart() {
+        let shared = Shared::new(Cfg::default(), false);
+        assert!(state(&shared).get("voice_ctl").is_none());
+        assert!(apply(&shared, &json!({ "voice_ctl": { "pitch": 3 } })).is_err());
+        *shared.voice_ctl.lock().unwrap() = Some(Arc::new(Ctl(AtomicU32::new(0))));
+        apply(&shared, &json!({ "voice_ctl": { "pitch": 3 } })).unwrap();
+        assert_eq!(state(&shared)["voice_ctl"]["items"][0]["value"], 3);
+        assert_eq!(shared.voice_gen.load(Ordering::Relaxed), 0);
+        apply(&shared, &json!({ "voice_ctl": { "mode": "b" } })).unwrap();
+        assert_eq!(shared.voice_gen.load(Ordering::Relaxed), 1);
+        assert!(apply(&shared, &json!({ "voice_ctl": { "nope": 1 } })).is_err());
+        // not a setting: nothing of it saved
+        assert!(serde_json::to_value(&*shared.cfg.lock().unwrap()).unwrap().get("voice_ctl").is_none());
     }
 }

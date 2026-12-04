@@ -54,7 +54,10 @@ chain and the presets in `crates/chain`, the auto setup in `crates/chain/src/aut
 
 A program that embeds the engine can add a voice stage of its own right after denoise (`start_with`, a
 `VoiceStage` in `crates/engine/src/voice.rs`): it runs on the denoise thread, reports its delay, and every stage after
-it works on what it made. stream-mic itself has none.
+it works on what it made. stream-mic itself has none. Such a program can also put a card of its own controls on the
+page (`VoiceControls`) and swap the stage while it runs (`Shared::voice_changed`: the chain and the denoise worker are
+made again for its delay, the virtual mic stays). "Hear what is sent" in the monitor card puts the voice as sent,
+with every delay of the send path, in the headphones.
 
 ## Building from source
 
