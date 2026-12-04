@@ -286,11 +286,17 @@ impl Chain {
         self.denoise_latency() + self.depop_latency() + self.send.latency(&self.p.on)
     }
 
+    /// The headphones get denoise: chosen for them, and no voice stage behind it (the worker's output is then the
+    /// stage's voice; the headphones keep the mic as it is, test voice_tests::denoise_in_the_headphones_with_a_stage)
+    fn monitor_denoise(&self) -> bool {
+        self.p.on.and(&self.p.monitor).denoise && self.voice_latency() == 0
+    }
+
     /// Samples the monitor lags the mic: the stages chosen for it (denoise and the limiter are the only ones that delay
     /// there; the de-plosive is never in the monitor)
     pub fn monitor_latency(&self) -> usize {
         let m = self.p.on.and(&self.p.monitor);
-        let d = if m.denoise { self.denoise_latency() } else { 0 };
+        let d = if self.monitor_denoise() { self.denoise_latency() } else { 0 };
         d + self.monitor.latency(&m)
     }
 
@@ -342,9 +348,11 @@ impl Chain {
             }
         }
         let mut monitor = monitor;
+        let mon_dn = self.monitor_denoise();
         if let Some(m) = monitor.as_deref_mut() {
-            // the monitor starts from the mic, or from the send's denoised signal when denoise is chosen for it
-            m[..n].copy_from_slice(if mon_on.denoise { &send[..n] } else { input });
+            // the monitor starts from the mic, or from the send's denoised signal when denoise is chosen for it (not
+            // with a voice stage: that signal is the stage's voice, as late as the stage)
+            m[..n].copy_from_slice(if mon_dn { &send[..n] } else { input });
             self.monitor.process(&mon_on, &mut m[..n], music, None);
         }
         if on.depop {
