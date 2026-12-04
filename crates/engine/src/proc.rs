@@ -85,6 +85,8 @@ pub struct Rt {
     pub shared: Arc<Shared>,
     pub chain: Chain,
     pub gen: u64,
+    /// `Shared::voice_gen` when the chain and the denoise worker were made
+    pub voice_gen: u64,
     pub cfg: Cfg,
     pub pc: Ring,
     /// the computer's sound on its way into the virtual mic, delayed to meet the processed voice
@@ -166,6 +168,11 @@ const K_WEIGHT: [Biquad; 2] = [
 
 impl Rt {
     fn refresh(&mut self) {
+        let vg = self.shared.voice_gen.load(Ordering::Acquire);
+        if vg != self.voice_gen {
+            self.voice_gen = vg;
+            self.renew_voice();
+        }
         let g = self.shared.gen.load(Ordering::Acquire);
         if g == self.gen {
             return;
@@ -243,6 +250,10 @@ impl Rt {
         self.s.resize(n, 0.0);
         self.m.resize(n, 0.0);
         self.chain.process_with(x, Some(&self.dnb[..n]), Some(&self.pcm[..n]), &mut self.s[..n], Some(&mut self.m[..n]));
+        // the headphones as the virtual mic: what is sent, the send path's delay with it
+        if self.cfg.monitor_send {
+            self.m[..n].copy_from_slice(&self.s[..n]);
+        }
         let mut acc = (0f32, 0f64, 0f32, 0f64, 0f32, 0f64);
         let (mut ksum, mut gsum, mut bent) = (0f64, 0f64, 0u64);
         let (mut pcs_pk, mut pcs_k, mut pcs_ms) = (0f32, 0f64, 0f64);
@@ -335,8 +346,9 @@ impl Rt {
         }
         let c = &self.shared.count;
         c.send_lat.store(self.chain.send_latency() as u64, Ordering::Relaxed);
-        c.mon_lat.store(self.chain.monitor_latency() as u64, Ordering::Relaxed);
+        c.mon_lat.store(if self.cfg.monitor_send { self.chain.send_latency() } else { self.chain.monitor_latency() } as u64, Ordering::Relaxed);
         let ((sd, sp, sl), (md, ml)) = (self.chain.send_parts(), self.chain.monitor_parts());
+        let (md, ml) = if self.cfg.monitor_send { (sd, sl) } else { (md, ml) };
         c.send_dn.store(sd as u64, Ordering::Relaxed);
         c.send_voice.store(self.chain.voice_latency() as u64, Ordering::Relaxed);
         c.send_depop.store(sp as u64, Ordering::Relaxed);
@@ -371,19 +383,12 @@ impl Rt {
     /// The chain on the saved preset, the denoise worker started, rings for `quantum`-frame cycles
     pub fn new(shared: Arc<Shared>, quantum: usize, pc_to_monitor: bool) -> Result<Rt, String> {
         let cfg = shared.cfg.lock().unwrap().clone();
-        let mut chain = Chain::new(cfg.preset.clone())?;
-        let dn = dnworker::start(shared.clone(), cfg.preset.denoise_params(), RATE as f64)?;
-        // the bypass's dry delay is sized in prepare for the longest the denoise delay may grow to
-        chain.set_external_denoise(Some(dn.model + crate::dnworker::MARGIN_MAX));
-        chain.set_voice_latency((dn.voice > 0).then_some(dn.voice));
-        chain.prepare(RATE as f64, MAX_BLOCK);
-        chain.set_external_denoise(Some(dn.latency));
-        shared.count.dn_lat.store(dn.latency as u64, Ordering::Relaxed);
-        eprintln!("denoise: hops p99 {:.1} ms, longest {:.1} ms here: slack {:.0} ms", dn.p99_us as f64 / 1000.0, dn.max_us as f64 / 1000.0, (dn.latency - dn.model) as f64 * 1000.0 / RATE as f64);
-        chain.set_bypass(cfg.bypass);
+        let voice_gen = shared.voice_gen.load(Ordering::Acquire);
+        let (chain, dn) = Self::chain_and_denoise(&shared, &cfg)?;
         let dn_latency = dn.latency;
         Ok(Rt {
             gen: shared.gen.load(Ordering::Acquire),
+            voice_gen,
             shared: shared.clone(),
             chain,
             cfg,
@@ -423,6 +428,40 @@ impl Rt {
             pc_asrc: None,
             pc_lead: 0,
         })
+    }
+}
+
+impl Rt {
+    /// The chain and the denoise worker (with the voice stage in `Shared::voice` on it), sized for their delays
+    fn chain_and_denoise(shared: &Arc<Shared>, cfg: &Cfg) -> Result<(Chain, DnLink), String> {
+        let mut chain = Chain::new(cfg.preset.clone())?;
+        let dn = dnworker::start(shared.clone(), cfg.preset.denoise_params(), RATE as f64)?;
+        // the bypass's dry delay is sized in prepare for the longest the denoise delay may grow to
+        chain.set_external_denoise(Some(dn.model + crate::dnworker::MARGIN_MAX));
+        chain.set_voice_latency((dn.voice > 0).then_some(dn.voice));
+        chain.prepare(RATE as f64, MAX_BLOCK);
+        chain.set_external_denoise(Some(dn.latency));
+        shared.count.dn_lat.store(dn.latency as u64, Ordering::Relaxed);
+        eprintln!("denoise: hops p99 {:.1} ms, longest {:.1} ms here: slack {:.0} ms", dn.p99_us as f64 / 1000.0, dn.max_us as f64 / 1000.0, (dn.latency - dn.model) as f64 * 1000.0 / RATE as f64);
+        chain.set_bypass(cfg.bypass);
+        Ok((chain, dn))
+    }
+
+    /// The voice stage was swapped (`Shared::voice_changed`): the chain and the denoise worker made again for its
+    /// delay, here on the audio thread (a gap of a block or two; the streams and the virtual mic stay as they are,
+    /// as OBS would not find a new one)
+    fn renew_voice(&mut self) {
+        match Self::chain_and_denoise(&self.shared, &self.cfg) {
+            Ok((chain, dn)) => {
+                self.dn_lat = dn.latency;
+                self.chain = chain;
+                self.dn = dn;
+                self.dn_debt = 0;
+                self.dn_pad = 0;
+                self.pc_delay = Delay::new(RATE as usize);
+            }
+            Err(e) => eprintln!("stream-mic: the voice stage could not be taken: {e}"),
+        }
     }
 }
 

@@ -25,7 +25,7 @@ pub mod voice;
 use std::sync::Arc;
 
 pub use state::Shared;
-pub use voice::{SharedVoice, VoiceStage};
+pub use voice::{SharedVoice, VoiceControls, VoiceStage};
 
 fn arg(args: &[String], k: &str) -> Option<String> {
     args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned())

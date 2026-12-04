@@ -47,6 +47,7 @@ const I18N = {
     mon_note_processed: '耳機裡是處理過的聲音（跳過會延遲的部分），加上電腦聲音。',
     mon_note_direct: '用錄音介面自己的 Direct Monitor（直接監聽）：0 延遲，但聽到的是沒處理過的聲音。這裡就不再送你的聲音到耳機，免得聽到兩次。',
     mon_note_off: '耳機裡沒有你自己的聲音。用喇叭時選這個：喇叭的聲音會被麥克風收進去。',
+    mon_send: '耳機聽送出的聲音', mon_send_note: '耳機裡是別人聽到的聲音，連同降噪和變聲的延遲一起，所以會晚一點。',
     devices: '裝置', mic: '麥克風', phones: '耳機', vmic: '虛擬麥克風',
     obs_note_linux: 'OBS、Discord 的輸入選「stream-mic」。', obs_note_win: 'OBS、Discord 的輸入選「CABLE Output (VB-Audio Virtual Cable)」。',
     dev_none: '找不到任何{what}，插上後會自動開始。', dev_missing: '之前選的{what}現在找不到（拔掉了？），先用系統預設的，插回去會自動換回來。',
@@ -113,6 +114,7 @@ const I18N = {
     mon_note_processed: 'The headphones get the processed voice (but the stages that delay it), with the computer audio.',
     mon_note_direct: 'Your interface’s own direct monitor: no delay, but the raw voice. Your voice is not sent to the headphones from here as well.',
     mon_note_off: 'No voice in the headphones. Choose this with speakers: the mic would hear them.',
+    mon_send: 'Hear what is sent', mon_send_note: 'The headphones get the voice as the others hear it, with the delay of denoise and of a voice changer.',
     devices: 'Devices', mic: 'Microphone', phones: 'Headphones', vmic: 'Virtual mic',
     obs_note_linux: 'In OBS and Discord, choose “stream-mic” as the input.', obs_note_win: 'In OBS and Discord, choose “CABLE Output (VB-Audio Virtual Cable)” as the input.',
     dev_none: 'No {what} found; it starts by itself once one is plugged in.', dev_missing: 'The {what} chosen before is not there (unplugged?): the system’s default for now, and back to it once it returns.',
@@ -732,7 +734,7 @@ function build() {
   if (LAYOUT === 'a') buildKnobs(); else buildSliders();
   buildModes();
   buildChain();
-  $('side').innerHTML = routingHtml();
+  $('side').innerHTML = '<section class="card" id="voiceCard" hidden></section>' + routingHtml();
   wireRouting();
 }
 
@@ -998,6 +1000,7 @@ function routingHtml() {
     '<section class="card"><h2>' + t('mon') + '</h2>' +
     '<div class="seg" id="mon"><button data-v="processed">' + t('mon_proc') + '</button><button data-v="direct">' + t('mon_direct') + '</button><button data-v="off">' + t('mon_off') + '</button></div>' +
     '<label class="lvl" id="monRow"><span>' + t('mon_db') + '</span><input type="range" id="monDb" min="-30" max="6" step="0.5"><output></output></label>' +
+    '<div class="row" id="monSendRow" style="grid-template-columns:1fr auto;margin-top:8px"><span>' + t('mon_send') + '</span><button class="sw" id="monSend" role="switch" aria-label="' + t('mon_send') + '"></button></div>' +
     '<p class="note" id="monNote"></p></section>' +
     '<section class="card"><h2>' + t('devices') + '</h2>' +
     '<label class="row"><span>' + t('mic') + '</span><select id="devIn"></select></label>' +
@@ -1013,10 +1016,52 @@ function level(id, key) {
   inp.addEventListener('change', () => { send.end(+inp.value); holding.delete(id); });
   numEdit(inp.nextElementSibling, { lo: +inp.min, hi: +inp.max, step: +inp.step, get: () => S[key], apply: (x) => { S[key] = x; post({ [key]: x }); routingUI(); } });
 }
+// a voice stage's own card (a program embedding the engine gives it, voice.rs): drawn from what it lists, its
+// changes posted as {voice_ctl: {key: value}}
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+let voiceSig = '';
+function voiceUI() {
+  const card = $('voiceCard'), V = S.voice_ctl;
+  if (!card) return;
+  card.hidden = !V;
+  if (!V) return;
+  const items = V.items || [];
+  const sig = JSON.stringify([V.title, V.note, items.map((it) => [it.key, it.kind, it.label, it.note, it.options, it.min, it.max, it.step, it.disabled])]);
+  if (sig !== voiceSig) {
+    voiceSig = sig;
+    card.innerHTML = '<h2>' + esc(V.title) + '</h2>' + items.map((it, i) => {
+      const id = 'vc' + i;
+      const row = it.kind === 'switch'
+        ? '<div class="row" style="grid-template-columns:1fr auto"><span>' + esc(it.label) + '</span><button class="sw" id="' + id + '" role="switch" aria-label="' + esc(it.label) + '"' + (it.disabled ? ' disabled' : '') + '></button></div>'
+        : it.kind === 'range'
+          ? '<label class="lvl"><span>' + esc(it.label) + '</span><input type="range" id="' + id + '" min="' + it.min + '" max="' + it.max + '" step="' + (it.step || 1) + '"' + (it.disabled ? ' disabled' : '') + '><output></output></label>'
+          : '<div class="row" style="grid-template-columns:auto 1fr;margin-top:8px"><span>' + esc(it.label) + '</span><div class="seg" id="' + id + '">' + (it.options || []).map(([v, l]) => '<button data-v="' + esc(v) + '"' + (it.disabled ? ' disabled' : '') + '>' + esc(l) + '</button>').join('') + '</div></div>';
+      return row + (it.note ? '<p class="note">' + esc(it.note) + '</p>' : '');
+    }).join('') + (V.note ? '<p class="note" id="vcNote"></p>' : '');
+    items.forEach((it, i) => {
+      const el = $('vc' + i), send = (v) => post({ voice_ctl: { [it.key]: v } });
+      if (it.kind === 'switch') el.onclick = () => send(el.getAttribute('aria-checked') !== 'true');
+      else if (it.kind === 'range') {
+        const show = (v) => { el.nextElementSibling.textContent = (+v > 0 && it.signed ? '+' : '') + v + (it.unit ? ' ' + it.unit : ''); };
+        el.addEventListener('input', () => { holding.add('vc' + it.key); show(el.value); });
+        el.addEventListener('change', () => { holding.delete('vc' + it.key); send(+el.value); });
+        el.show = show;
+      } else for (const b of el.children) b.onclick = () => send(b.dataset.v);
+    });
+  }
+  items.forEach((it, i) => {
+    const el = $('vc' + i);
+    if (it.kind === 'switch') el.setAttribute('aria-checked', !!it.value);
+    else if (it.kind === 'range') { if (!holding.has('vc' + it.key)) { el.value = it.value; el.show(it.value); } }
+    else for (const b of el.children) b.setAttribute('aria-pressed', b.dataset.v === String(it.value));
+  });
+  if ($('vcNote')) $('vcNote').textContent = V.note;
+}
 function wireRouting() {
   $('lbOn').onclick = () => post({ loopback: !S.loopback });
   level('lbDb', 'loopback_db'); level('pcDb', 'pc_db'); level('monDb', 'monitor_db');
   for (const b of $('mon').children) b.onclick = () => post({ monitor: b.dataset.v });
+  $('monSend').onclick = () => post({ monitor_send: !S.monitor_send });
   $('devIn').onchange = (e) => post({ mic: e.target.value });
   $('devOut').onchange = (e) => post({ out: e.target.value });
   $('autoOn').onclick = () => post({ autostart: !S.autostart });
@@ -1032,8 +1077,9 @@ function routingUI() {
   $('pcRow').hidden = win();
   $('pcNote').textContent = win() ? t('pc_note_win') : t('pc_note_linux', { sink: S.sink_desc || 'stream-mic 電腦聲音' });
   for (const b of $('mon').children) b.setAttribute('aria-pressed', b.dataset.v === S.monitor);
-  $('monRow').hidden = S.monitor !== 'processed';
-  $('monNote').textContent = t('mon_note_' + S.monitor);
+  $('monRow').hidden = $('monSendRow').hidden = S.monitor !== 'processed';
+  $('monSend').setAttribute('aria-checked', !!S.monitor_send);
+  $('monNote').textContent = S.monitor === 'processed' && S.monitor_send ? t('mon_send_note') : t('mon_note_' + S.monitor);
   $('vmName').textContent = win() ? 'CABLE Output (VB-CABLE)' : 'stream-mic';
   $('vmNote').textContent = win() ? t('obs_note_win') : t('obs_note_linux');
   $('appBox').hidden = !(S.app && S.autostart_ok);
@@ -1065,6 +1111,7 @@ function render() {
   chainUI();
   detailUI();
   routingUI();
+  voiceUI();
   devicesUI();
   const bp = $('bypass');
   bp.setAttribute('aria-pressed', S.bypass);

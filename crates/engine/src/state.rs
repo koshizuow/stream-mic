@@ -38,6 +38,9 @@ pub struct Cfg {
     pub out: Option<String>,
     pub monitor: Monitor,
     pub monitor_db: f64,
+    /// the headphones get what is sent (denoise, a voice stage and every delay of the send path included) instead
+    /// of the monitor's own undelayed mix: to hear a voice changer as the others will
+    pub monitor_send: bool,
     /// the computer's sound (what plays into "stream-mic 電腦聲音") in the virtual mic
     pub loopback: bool,
     pub loopback_db: f64,
@@ -79,6 +82,7 @@ impl Default for Cfg {
             out: None,
             monitor: Monitor::Processed,
             monitor_db: 0.0,
+            monitor_send: false,
             loopback: true,
             loopback_db: 0.0,
             pc_db: 0.0,
@@ -244,8 +248,12 @@ pub struct Shared {
     /// a mic stream is there (set on the main loop's thread, read on the data thread: without one the computer
     /// sound's callback runs the chain, on silence)
     pub mic_live: AtomicBool,
-    /// a voice stage after denoise (voice.rs), set once before the audio starts
+    /// a voice stage after denoise (voice.rs): the audio takes the one here when it starts, and again after
+    /// `voice_changed`
     pub voice: Mutex<Option<crate::voice::SharedVoice>>,
+    pub voice_gen: AtomicU64,
+    /// the voice stage's card on the page (voice.rs), from the program that embeds the engine
+    pub voice_ctl: Mutex<Option<std::sync::Arc<dyn crate::voice::VoiceControls>>>,
 }
 
 impl Shared {
@@ -272,7 +280,14 @@ impl Shared {
             setup_cancel: AtomicBool::new(false),
             mic_live: AtomicBool::new(false),
             voice: Mutex::new(None),
+            voice_gen: AtomicU64::new(0),
+            voice_ctl: Mutex::new(None),
         }
+    }
+
+    /// `voice` was swapped (or its stage's latency changed): the audio makes its chain and denoise worker again
+    pub fn voice_changed(&self) {
+        self.voice_gen.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn set_cfg(&self, f: impl FnOnce(&mut Cfg)) {
