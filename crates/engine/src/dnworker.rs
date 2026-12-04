@@ -162,9 +162,11 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
             let mut buf = vec![0.0f32; 4096];
             let mut gen = 0;
             let mut on = false;
-            // once denoise has been on, the model keeps running while it is off (its output unused): libDF's state
-            // cannot be cleared, so a reset builds the model again, which stalled this thread for half a second or
-            // so each time denoise came back on (2026-12-04). Running on, its state is current when it is wanted.
+            // With a voice stage, once denoise has been on, the model keeps running while it is off (its output
+            // unused): libDF's state cannot be cleared, so a reset builds the model again, which stalled this thread
+            // for half a second or so each time denoise came back on (2026-12-04, with RVC). Running on, its state is
+            // current when it is wanted. Without a stage denoise off costs nothing, as before: coming back on resets.
+            let staged = !hold.is_empty();
             let mut ran = false;
             let mut idle = vec![0.0f32; 4096];
             // samples the model has had since it last started: its first `latency` come out silent, so the dry
@@ -181,8 +183,8 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
                 if g != gen {
                     if let Ok(c) = shared.cfg.lock() {
                         let now = c.preset.on.denoise;
-                        if now && !on && !ran {
-                            // the first time: still the fresh model from the start, so no rebuild
+                        if now && !on && !(ran && staged) {
+                            // with a stage only the first time: still the fresh model from the start, so no rebuild
                             d.reset();
                             fed = 0;
                         }
@@ -214,7 +216,7 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
                     }
                     fed = fed.saturating_add(n);
                 } else {
-                    if ran {
+                    if ran && staged {
                         d.process(&mut buf[..n]);
                         fed = fed.saturating_add(n);
                     }
