@@ -116,12 +116,13 @@ fn delay(x: &[f32], y: &[f32], from: usize, len: usize, max: usize) -> (usize, f
     best
 }
 
-/// Milliseconds of the 1 ms frames in [from, to) more than 20 dB under the steady level `y` has in [ref0, ref1)
+/// Milliseconds of the 1 ms frames in [from, to) more than 40 dB under the steady level `y` has in [ref0, ref1):
+/// dropouts (denoise itself takes 10-20 dB off this test sound now and then, which is not one)
 fn gap_ms(y: &[f32], from: usize, to: usize, ref0: usize, ref1: usize) -> usize {
     let f = RATE / 1000;
     let rms = |a: usize| (y[a..a + f].iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / f as f64).sqrt();
     let steady = (ref0..ref1).step_by(f).map(rms).sum::<f64>() / ((ref1 - ref0) / f) as f64;
-    (from..to.min(y.len() - f)).step_by(f).filter(|&a| rms(a) < steady * 0.1).count()
+    (from..to.min(y.len() - f)).step_by(f).filter(|&a| rms(a) < steady * 0.01).count()
 }
 
 /// `y`'s RMS against `x`'s over half a second, `d` later (0.5: through the stage)
@@ -142,32 +143,39 @@ fn without_slack(shared: &Shared, rt: &Rt) -> usize {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "denoise runs slower than real time in a debug build (16 ms a 10 ms hop)")]
 fn denoise_on_and_off_keeps_the_delay_and_the_stage() {
+    // twice on: the second time once rebuilt libDF's model on the worker and stalled it (2026-12-04, found on the
+    // laptop with RVC: 45-55 shortfalls each time, the slack grown to its most for good)
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (shared, mut rt, resets) = rig(plain());
     let r0 = resets.load(Ordering::Relaxed);
-    let x = voice(7 * RATE);
+    let x = voice(9 * RATE);
     let mut lats = Vec::new();
+    let mut under = Vec::new();
     let (y, _) = run(&shared, &mut rt, &x, |s, sh| {
         if s % RATE == RATE / 2 {
             lats.push(send_lat(sh));
+            under.push(sh.count.dn_under.load(Ordering::Relaxed));
         }
-        if s == 2 * RATE || s == 4 * RATE {
-            sh.set_cfg(|c| c.preset.on.denoise = s == 2 * RATE);
+        if s % RATE == 0 && (2..=5).contains(&(s / RATE)) {
+            sh.set_cfg(|c| c.preset.on.denoise = s / RATE % 2 == 0);
         }
     });
     let l = lats[0];
+    eprintln!("reported delay each second {lats:?}, shortfalls so far {under:?}");
     assert!(l >= STAGE, "the stage's delay is in the reported one: {l}");
+    assert!(under.iter().all(|&u| u == under[0]), "denoise switched: the worker keeps up: {under:?}");
     assert!(lats.iter().all(|&v| v == l), "the reported delay stays: {lats:?}");
     assert_eq!(resets.load(Ordering::Relaxed), r0, "denoise switched: the stage goes on, not reset");
-    for (sec, what) in [(1, "off"), (3, "on"), (5, "off again")] {
-        let (d, r) = delay(&x, &y, sec * RATE, RATE / 2, l + 2000);
+    for (sec, what) in [(1, "off"), (2, "on"), (3, "off"), (4, "on again"), (7, "off again")] {
+        let (d, r) = delay(&x, &y, sec * RATE + RATE / 8, RATE / 2, l + 2000);
         eprintln!("denoise {what}: delay {d} (reported {l}), match {r:.3}");
         assert!(d.abs_diff(l) <= 2 && r > 0.8, "denoise {what}: measured {d} against {l} (match {r:.3})");
     }
-    for s in [2, 4] {
+    for s in 2..=5 {
         let g = gap_ms(&y, s * RATE + l - RATE / 10, s * RATE + l + RATE / 5, RATE + l, 2 * RATE);
-        eprintln!("denoise switched at {s} s: {g} ms quieter than 20 dB under the voice");
-        assert!(g <= 30, "a gap of {g} ms at the switch at {s} s");
+        eprintln!("denoise switched at {s} s: {g} ms quieter than 40 dB under the voice");
+        // the first time on, the dry voice covers the fresh model's silent start; after that it ran all along
+        assert!(g <= 2, "a gap of {g} ms at the switch at {s} s");
     }
 }
 
@@ -197,7 +205,7 @@ fn bypass_and_preset_changes_leave_the_stage() {
     }
     for s in [1, 2, 3] {
         let g = gap_ms(&y, s * RATE + l - RATE / 10, s * RATE + l + RATE / 5, RATE / 2, RATE);
-        eprintln!("switched at {s} s: {g} ms quieter than 20 dB under the voice");
+        eprintln!("switched at {s} s: {g} ms quieter than 40 dB under the voice");
         assert!(g <= 5, "a gap of {g} ms at the switch at {s} s");
     }
 }
