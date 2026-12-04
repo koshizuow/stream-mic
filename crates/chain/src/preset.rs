@@ -512,6 +512,8 @@ pub const BUILT_IN: [(&str, &str); 3] = [
     ("sing", include_str!("../../../presets/sing.toml")),
 ];
 
+static EXTRA: std::sync::OnceLock<Vec<Preset>> = std::sync::OnceLock::new();
+
 fn half(v: f64) -> f64 {
     (v * 2.0).round() / 2.0 + 0.0 // (+ 0.0: no "-0")
 }
@@ -523,6 +525,19 @@ impl Preset {
 
     pub fn built_in(name: &str) -> Option<Preset> {
         BUILT_IN.iter().find(|(n, _)| *n == name).map(|(_, t)| Preset::parse(t).expect("built-in preset"))
+            .or_else(|| EXTRA.get()?.iter().find(|p| p.name == name).cloned())
+    }
+
+    /// The built-in presets' names: ours, then the ones the embedding program added (`add_built_in`)
+    pub fn built_in_names() -> Vec<String> {
+        BUILT_IN.iter().map(|(n, _)| n.to_string()).chain(EXTRA.get().into_iter().flatten().map(|p| p.name.clone())).collect()
+    }
+
+    /// A program that embeds the engine adds presets of its own, once, before the engine starts (stream-rvc: one
+    /// for the converted voice). They act as built-in ones: listed on the page, "reset" goes back to them.
+    pub fn add_built_in(texts: &[&str]) -> Result<(), String> {
+        let ps = texts.iter().map(|t| Preset::parse(t)).collect::<Result<Vec<_>, _>>()?;
+        EXTRA.set(ps).map_err(|_| "presets were added already".to_string())
     }
 
     pub fn to_toml(&self) -> String {
@@ -839,5 +854,16 @@ mod style_energy {
             let early: f64 = l[..4800].iter().chain(rr[..4800].iter()).map(|v| (*v as f64).powi(2)).sum::<f64>() / 2.0;
             println!("{:9} energy {:7.2} dB  first 100 ms {:7.2} dB", st.name, 10.0 * e.log10(), 10.0 * early.log10());
         }
+    }
+
+    #[test]
+    fn a_program_can_add_built_in_presets() {
+        let mut p = Preset::built_in("talk-directional").unwrap();
+        p.name = "added".into();
+        p.eq.low = -8.0;
+        Preset::add_built_in(&[&p.to_toml()]).unwrap();
+        assert_eq!(Preset::built_in("added"), Some(p));
+        assert!(Preset::built_in_names().iter().any(|n| n == "added"));
+        assert!(Preset::add_built_in(&[]).is_err(), "only once");
     }
 }

@@ -156,9 +156,9 @@ pub fn state(shared: &Shared) -> Value {
         o.insert(
             "builtins".into(),
             Value::Array(
-                stream_mic_chain::preset::BUILT_IN
+                Preset::built_in_names()
                     .iter()
-                    .filter_map(|(n, _)| Preset::built_in(n))
+                    .filter_map(|n| Preset::built_in(n))
                     .map(|p| json!({ "name": p.name, "label": p.label, "about": p.about, "edited": c.edited.contains_key(&p.name) }))
                     .collect(),
             ),
