@@ -162,6 +162,15 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
             let mut buf = vec![0.0f32; 4096];
             let mut gen = 0;
             let mut on = false;
+            // once denoise has been on, the model keeps running while it is off (its output unused): libDF's state
+            // cannot be cleared, so a reset builds the model again, which stalled this thread for half a second or
+            // so each time denoise came back on (2026-12-04). Running on, its state is current when it is wanted.
+            let mut ran = false;
+            let mut idle = vec![0.0f32; 4096];
+            // samples the model has had since it last started: its first `latency` come out silent, so the dry
+            // voice goes on until then (with a voice stage, where the two take turns)
+            let mut fed = 0usize;
+            let dlat = d.latency();
             while !stop2.load(Ordering::Acquire) {
                 let n = t2.pop(&mut buf);
                 if n == 0 {
@@ -172,16 +181,24 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
                 if g != gen {
                     if let Ok(c) = shared.cfg.lock() {
                         let now = c.preset.on.denoise;
-                        if now && !on {
+                        if now && !on && !ran {
+                            // the first time: still the fresh model from the start, so no rebuild
                             d.reset();
+                            fed = 0;
                         }
-                        if !now && on {
-                            hold.fill(0.0);
-                        }
+                        ran |= now;
                         on = now;
                         d.set_params(c.preset.denoise_params());
                     }
                     gen = g;
+                }
+                // the dry voice, as late as denoise, kept running so either takes over without a gap
+                idle[..n].copy_from_slice(&buf[..n]);
+                if !hold.is_empty() {
+                    for v in idle[..n].iter_mut() {
+                        std::mem::swap(v, &mut hold[hold_pos]);
+                        hold_pos = (hold_pos + 1) % hold.len();
+                    }
                 }
                 if on {
                     let t0 = std::time::Instant::now();
@@ -191,11 +208,17 @@ pub fn start(shared: Arc<Shared>, params: DenoiseParams, rate: f64) -> Result<Dn
                     if us > 5000 {
                         shared.count.dn_slow.fetch_add(1, Ordering::Relaxed);
                     }
-                } else if !hold.is_empty() {
-                    for v in buf[..n].iter_mut() {
-                        std::mem::swap(v, &mut hold[hold_pos]);
-                        hold_pos = (hold_pos + 1) % hold.len();
+                    if fed < dlat && !hold.is_empty() {
+                        let k = (dlat - fed).min(n);
+                        buf[..k].copy_from_slice(&idle[..k]);
                     }
+                    fed = fed.saturating_add(n);
+                } else {
+                    if ran {
+                        d.process(&mut buf[..n]);
+                        fed = fed.saturating_add(n);
+                    }
+                    buf[..n].copy_from_slice(&idle[..n]);
                 }
                 if let Some(v) = voice.as_ref() {
                     v.lock().unwrap().process(&mut buf[..n]);

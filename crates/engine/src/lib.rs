@@ -21,6 +21,8 @@ pub use proc::ui_lang;
 mod setup;
 pub mod state;
 pub mod voice;
+#[cfg(test)]
+mod voice_tests;
 
 use std::sync::Arc;
 
