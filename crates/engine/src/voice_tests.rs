@@ -52,10 +52,17 @@ fn plain() -> Cfg {
 static ONE: Mutex<()> = Mutex::new(());
 
 fn rig(cfg: Cfg) -> (Arc<Shared>, Rt, Arc<AtomicUsize>) {
+    rig_with(cfg, true)
+}
+
+/// `stage` false: stream-mic on its own
+fn rig_with(cfg: Cfg, stage: bool) -> (Arc<Shared>, Rt, Arc<AtomicUsize>) {
     let shared = Arc::new(Shared::new(cfg, false));
     let resets = Arc::new(AtomicUsize::new(0));
-    let stage: Box<dyn crate::voice::VoiceStage> = Box::new(Tagged { buf: vec![0.0; STAGE], pos: 0, resets: resets.clone() });
-    *shared.voice.lock().unwrap() = Some(Arc::new(Mutex::new(stage)));
+    if stage {
+        let stage: Box<dyn crate::voice::VoiceStage> = Box::new(Tagged { buf: vec![0.0; STAGE], pos: 0, resets: resets.clone() });
+        *shared.voice.lock().unwrap() = Some(Arc::new(Mutex::new(stage)));
+    }
     let rt = Rt::new(shared.clone(), BLOCK, false).unwrap();
     (shared, rt, resets)
 }
@@ -291,4 +298,50 @@ fn denoise_in_the_headphones_with_a_stage() {
     eprintln!("headphones with denoise on in them: delay {d} (reported {ml}), match {r:.3}, level {lv:.2} of the voice");
     assert!(ml < RATE / 100 && d == ml && r > 0.95, "the headphones: measured {d}, reported {ml} (match {r:.3})");
     assert!((lv - 1.0).abs() < 0.05, "the mic, not the stage's voice: level {lv:.2}");
+}
+
+/// This process's CPU time so far (user and system), Linux only
+fn cpu_ms() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let f: Vec<&str> = s.rsplit(')').next()?.split_whitespace().collect();
+    // utime and stime are fields 14 and 15, in clock ticks (100 a second)
+    Some((f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?) * 10)
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "denoise runs slower than real time in a debug build (16 ms a 10 ms hop)")]
+fn denoise_off_without_a_stage_costs_nothing() {
+    // stream-mic on its own: denoise off stops the model, as before the voice stage (coming back on resets it, which
+    // rebuilds libDF's model on the worker; measured here, not held to: 2026-12-04, the second time on 27 shortfalls and
+    // the delay with denoise 40 -> 100 ms, the slack grown)
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (shared, mut rt, _) = rig_with(plain(), false);
+    let x = voice(10 * RATE);
+    let mut cpu = Vec::new();
+    let mut under = Vec::new();
+    let mut lats = Vec::new();
+    let (y, _) = run(&shared, &mut rt, &x, |s, sh| {
+        if s % RATE == 0 {
+            cpu.push(cpu_ms());
+            under.push(sh.count.dn_under.load(Ordering::Relaxed));
+            lats.push(send_lat(sh));
+        }
+        // on 1-3 s, off 3-6 s, on again 6-8 s, off 8-10 s
+        match s {
+            _ if s == RATE || s == 6 * RATE => sh.set_cfg(|c| c.preset.on.denoise = true),
+            _ if s == 3 * RATE || s == 8 * RATE => sh.set_cfg(|c| c.preset.on.denoise = false),
+            _ => {}
+        }
+    });
+    eprintln!("CPU ms each second {cpu:?}\nshortfalls so far {under:?}\nreported delay {lats:?}");
+    for (sec, what) in [(0, "never on"), (4, "off after on"), (9, "off again")] {
+        let (d, r) = delay(&x, &y, sec * RATE + RATE / 4, RATE / 2, lats[sec] + 2000);
+        eprintln!("denoise {what}: delay {d} (reported {}), match {r:.3}", lats[sec]);
+        assert!(d.abs_diff(lats[sec]) <= 2 && r > 0.8, "denoise {what}: measured {d} against {} (match {r:.3})", lats[sec]);
+    }
+    if let [Some(a), Some(b), Some(c), Some(d)] = [cpu[0], cpu[1], cpu[4], cpu[6]] {
+        let (never, after) = (b - a, (d - c) / 2);
+        eprintln!("CPU a second: never on {never} ms, off after on {after} ms");
+        assert!(after <= never + 30, "denoise off after on: the model stopped ({after} ms a second against {never})");
+    }
 }
